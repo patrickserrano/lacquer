@@ -556,11 +556,42 @@ jobs:
 
       - name: Install Codemagic CLI tools
         run: |
+          # 0.70.1 is the first version whose `publish` accepts a successful
+          # upload when altool also prints an `ERROR:` line. Xcode 27's altool
+          # always prints one (CDUploaderStateInfoResumeFilePath) and still
+          # exits 0. Older versions looked for "UPLOAD SUCCEEDED" with
+          # re.match, which only checks the first line, so they reported every
+          # such upload as "Failed to publish" with the build already in App
+          # Store Connect, and the steps after it never ran.
+          CODEMAGIC_VERSION=0.73.2
           brew install pipx
-          pipx install codemagic-cli-tools==0.68.0
-          pipx ensurepath
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          # One pipx home PER VERSION. A plain `pipx install x==N` on a runner
+          # that already has any version installed prints "already installed"
+          # and exits 0 WITHOUT installing N, so on a persistent self-hosted
+          # runner the pin was never what ran. `--force` into the shared home
+          # would fix that, but it rebuilds the venv under any other job on the
+          # same machine that is using it mid-upload.
+          export PIPX_HOME="$HOME/.local/pipx-pinned/codemagic-cli-tools-$CODEMAGIC_VERSION"
+          export PIPX_BIN_DIR="$PIPX_HOME/bin"
+          installed="$("$PIPX_BIN_DIR/app-store-connect" --version 2>/dev/null | tail -n 1 || true)"
+          if [ "$installed" != "app-store-connect $CODEMAGIC_VERSION" ]; then
+            pipx install --force codemagic-cli-tools=="$CODEMAGIC_VERSION"
+          fi
+          echo "$PIPX_BIN_DIR" >> "$GITHUB_PATH"
+          echo "CODEMAGIC_VERSION=$CODEMAGIC_VERSION" >> "$GITHUB_ENV"
           brew list xcbeautify >/dev/null 2>&1 || brew install xcbeautify
+
+      # The step above can only check the binary it installed. This one checks
+      # the binary every later step will actually call, through PATH, so an
+      # older copy earlier on PATH fails here instead of at the upload.
+      - name: Verify Codemagic CLI version
+        run: |
+          actual="$(app-store-connect --version 2>/dev/null | tail -n 1 || true)"
+          if [ "$actual" != "app-store-connect $CODEMAGIC_VERSION" ]; then
+            echo "::error::app-store-connect on PATH is '$actual' ($(command -v app-store-connect || echo 'not found')), expected $CODEMAGIC_VERSION"
+            exit 1
+          fi
+          echo "$actual"
 
       - name: Fetch signing files
         env:
