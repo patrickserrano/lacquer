@@ -645,9 +645,49 @@ jobs:
           # temporary one. A fresh keychain pops an interactive unlock dialog on
           # the dedicated Mac runner that hangs the job; the login keychain already
           # holds the signing identity. The auto-lock timeout must outlast the
-          # job (timeout-minutes: 45) but no more — the final "Lock keychain"
-          # step re-locks explicitly, so the unlocked window never outlives the run.
+          # job (timeout-minutes: 45) but no more. The final "Restore keychain
+          # settings and lock" step puts back the settings, and re-locks only a
+          # keychain that this step found locked.
           KEYCHAIN=~/Library/Keychains/login.keychain-db
+
+          # Record whether the keychain was LOCKED before this job, so the final
+          # step can leave it as the machine had it. CI does not own this
+          # keychain: on a runner that is also its owner's logged-in account it is
+          # unlocked all day, and locking it at the end of every release leaves
+          # every other app and CLI on the machine prompting or hanging.
+          #
+          # Read the state with SecKeychainGetStatus, which only reports it. Do
+          # NOT use `security show-keychain-info` for this: on a locked keychain
+          # it raises an unlock dialog in the GUI session and waits for it. The
+          # probe also runs under a watchdog, so no outcome can hang the job.
+          # Anything but a clean "locked" or "unlocked" is recorded as "unknown",
+          # which the final step treats as locked, the safe direction.
+          LOCK_BEFORE_FILE="$RUNNER_TEMP/keychain-lock-before.txt"
+          LOCK_PROBE_OUT="$RUNNER_TEMP/keychain-lock-probe.txt"
+          rm -f "$LOCK_BEFORE_FILE" "$LOCK_PROBE_OUT"
+          python3 -c '
+          import ctypes, sys
+          sec = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
+          ref = ctypes.c_void_p()
+          if sec.SecKeychainOpen(sys.argv[1].encode(), ctypes.byref(ref)) != 0:
+              sys.exit(1)
+          status = ctypes.c_uint32()
+          if sec.SecKeychainGetStatus(ref, ctypes.byref(status)) != 0:
+              sys.exit(1)
+          print("unlocked" if status.value & 1 else "locked")
+          ' "$KEYCHAIN" >"$LOCK_PROBE_OUT" 2>/dev/null &
+          probe_pid=$!
+          ( sleep "${KEYCHAIN_PROBE_TIMEOUT:-10}"; kill "$probe_pid" ) >/dev/null 2>&1 &
+          watchdog_pid=$!
+          wait "$probe_pid" 2>/dev/null || true
+          kill "$watchdog_pid" 2>/dev/null || true
+          lock_state="$(cat "$LOCK_PROBE_OUT" 2>/dev/null || true)"
+          case "$lock_state" in
+            locked|unlocked) ;;
+            *) lock_state=unknown ;;
+          esac
+          echo "$lock_state" >"$LOCK_BEFORE_FILE"
+          echo "login keychain before this job: $lock_state"
 
           # Record the machine's EXISTING settings first, so the final step can
           # put them back. Without this the `-lut` below is a permanent change to
@@ -1327,10 +1367,19 @@ jobs:
           security set-keychain-settings "${args[@]+"${args[@]}"}" "$KEYCHAIN" || true
           echo "restored: $(security show-keychain-info "$KEYCHAIN" 2>&1)"
 
-          # Locking is still right: the signing identity must not stay reachable
-          # after the job. It is momentary — the next use prompts once — unlike
-          # the settings change above, which lasted days.
-          security lock-keychain "$KEYCHAIN"
+          # Lock only a keychain that was locked before the job, for the same
+          # reason as above: CI puts back what the machine had. On a runner that
+          # is also its owner's logged-in account the login keychain is unlocked
+          # all day, and locking it here is not momentary: every app and CLI that
+          # reads it then prompts or hangs until someone types the password.
+          # "unknown" (the probe failed or the record is missing) locks, the safe
+          # direction.
+          lock_before="$(cat "$RUNNER_TEMP/keychain-lock-before.txt" 2>/dev/null || true)"
+          if [ "$lock_before" = "unlocked" ]; then
+            echo "login keychain was unlocked before the job; leaving it unlocked"
+          else
+            security lock-keychain "$KEYCHAIN"
+          fi
 
   notify-on-failure:
     name: Notify on Failure
