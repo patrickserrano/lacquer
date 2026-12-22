@@ -285,7 +285,7 @@ jobs:
       # bounded external command: a `%v` on a wrapped error loses its type, and the
       # timeout of those commands is read by type. golangci-lint v2.14.0 and the
       # action are pinned; the run is about ten seconds.
-      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+      - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           version: v2.14.0
           args: ./cmd/... ./internal/assets/... ./internal/audit/... ./internal/baseline/... ./internal/fleet/... ./internal/gitguard/... ./internal/hooks/... ./internal/pluginbootstrap/... ./internal/plugindefs/... ./internal/procgroup/... ./internal/protection/... ./internal/ratchet/... ./internal/rootcheck/... ./internal/skillsync/... ./internal/swiftcomponents/... ./internal/testtargets/... ./internal/tokens/... ./internal/xcodegendrift/...
