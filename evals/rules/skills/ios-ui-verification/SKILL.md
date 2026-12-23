@@ -1,6 +1,6 @@
 ---
 name: ios-ui-verification
-description: Verify simulator UI, debug accessibility interactions, measure control contrast, or check SwiftUI performance and API usage.
+description: Verify simulator UI, debug accessibility interactions, measure control contrast, or check SwiftUI performance and API usage, or validate external URLs before they load.
 ---
 
 # iOS Ui Verification

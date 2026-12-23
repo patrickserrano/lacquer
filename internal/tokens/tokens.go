@@ -28,6 +28,10 @@ const (
 	SwiftVersion    = "{{SWIFT_VERSION}}"
 	GithubOrg       = "{{GITHUB_ORG}}"
 	ComponentPrefix = "{{COMPONENT_PREFIX}}"
+	// SupabaseDeployOff ends the deploy job's `if:`. Empty, so the job renders as
+	// shipped, unless [supabase].deploy_migrations is false. "&& false" rather
+	// than a bare `if: false`, which actionlint rejects as a constant condition.
+	SupabaseDeployOff = "{{SUPABASE_DEPLOY_OFF}}"
 	// ComponentToRoot is the inverse of ComponentPrefix: the relative path from
 	// a component's own directory back UP to the repo root — "." at the root,
 	// ".." one level down, "../.." two. ComponentPrefix points down and can only
@@ -370,6 +374,7 @@ var registry = []entry{
 	{IOSCITestStepTimeout, true},
 	{IOSPackageResolvedBootstrap, false},
 	{LacquerReleaseDownload, true},
+	{SupabaseDeployOff, false}, // empty is the default: the job deploys
 	// Required, exactly as {{SCHEME}} and {{PROJECT_NAME}} were before these
 	// replaced them in ci.yml. A manifest with a blank scheme or project_name
 	// must keep failing the sync loudly; it must not quietly render
@@ -489,6 +494,13 @@ func MissingProjectHint(cfg *config.Config) string {
 	return "add them to .lacquer.toml [project], then re-run"
 }
 
+func supabaseDeployOff(cfg *config.Config) string {
+	if on := cfg.Supabase.DeployMigrations; on != nil && !*on {
+		return " && false"
+	}
+	return ""
+}
+
 // Values builds the substitution map from the [project] values plus the derived
 // component prefix for the content being substituted.
 //
@@ -531,6 +543,7 @@ func Values(cfg *config.Config, prefix string) map[string]string {
 		IOSCITestStepTimeout:        fmt.Sprint(cfg.CI.IOSTestStepTimeoutMinutes()),
 		IOSPackageResolvedBootstrap: PackageResolvedBootstrap(cfg),
 		LacquerReleaseDownload:      releaseDownloadScript(),
+		SupabaseDeployOff:           supabaseDeployOff(cfg),
 		IOSCIScheme:                 CIScheme(products),
 		IOSCIOnlyTesting:            CIOnlyTesting(products),
 		IOSCIExtraTestSetup:         CIExtraTestSetup(products),

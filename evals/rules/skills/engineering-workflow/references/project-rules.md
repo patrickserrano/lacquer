@@ -35,16 +35,13 @@ specifics (Swift, SwiftUI, Node, etc.) live in the matching profile body.
 Match response length to what the task needs — calibrate, don't default to verbose.
 Lead with the outcome (what happened, what you found) before supporting detail; skip
 options you won't pursue, and don't restate context already established in the
-session. This is the baseline for every response; `core/skills/caveman` is a
-separate, user-invoked, much more aggressive compression style for when the user
-explicitly asks for it — it doesn't substitute for calibrating normally the rest of
-the time.
+session. This is the baseline for every response.
 
 ## Agent Delegation
 
 **A skill is not a subagent.** They are separate tools with separate name spaces,
 and this fleet's names collide badly: skills named `*-expert`, `*-pro`,
-`*-analyzer`, `*-orchestrator` — and one literally named `ios-debugger-agent` —
+`*-audit` — and one literally named `ios-debugger-agent` —
 read exactly like the agents in `.claude/agents/`, which use the same `-expert`
 and `-engineer` suffixes. You cannot tell which is which from the name.
 
@@ -55,8 +52,8 @@ Passing a skill name as a Task `subagent_type` fails with
 - Listed in `.claude/skills/` (or `.agents/skills/`, `.codex/skills/`) → the
   **Skill** tool. Never a `subagent_type`.
 
-Concretely: `swift-testing-expert`, `core-data-expert`, `swiftui-expert-skill`,
-`ios-debugger-agent`, and the `xcode-*` family are **skills**. The agent for
+Concretely: `swift-testing-expert`, `swiftui-expert-skill`,
+`ios-debugger-agent`, and `xcode-disk-cleanup` are **skills**. The agent for
 Swift work is `ios-swift-engineer`; for tests it is `test-automation-engineer`.
 When in doubt, invoke it as a skill — a wrong Skill call is a no-op, a wrong
 Task call is a hard error.
@@ -70,9 +67,6 @@ calls.
 Match the pattern to the scope of the work:
 
 - **One task, sequential subtasks in this session** → `superpowers:subagent-driven-development` (fresh subagent per subtask, code review between each, one branch).
-- **One artifact converging against a checkable bar** → `evaluator-optimizer`.
-- **One strategic decision needing a second opinion** → `advisor-checkpoint`.
-- **A batch of genuinely independent units (fleet-wide, multi-repo, overnight)** → `manager-loop`.
 - **Several angles on the same problem that should challenge each other** (competing-hypothesis debugging, parallel review from different lenses) → agent teams (teammates message each other and self-coordinate on a shared task list), not a subagent — a subagent only reports back to you, it can't debate a peer.
 
 When you do delegate, set the subagent's **effort** in the `Agent`/`Task` call's

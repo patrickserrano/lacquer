@@ -24,7 +24,7 @@ function titleCase(slug) {
 }
 
 // Every SKILL.md's frontmatter is hand-authored to a narrow, known shape (see
-// skill-authoring-standard) — just `name:` and `description:` as either a
+// the skill authoring bar) — just `name:` and `description:` as either a
 // bare/quoted single-line scalar or a `>`-folded block scalar. That's narrow
 // enough to parse directly rather than pull in a YAML library (which caused a
 // real conflict: Astro's own dependency tree pins an older js-yaml with a

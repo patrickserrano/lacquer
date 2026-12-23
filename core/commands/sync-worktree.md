@@ -16,18 +16,19 @@ Safely update the current worktree with latest changes from main.
 2. Check for uncommitted changes: `git status --porcelain`
 3. If changes exist, warn user and STOP
 4. Fetch latest: `git fetch origin main`
-5. Rebase current branch onto main: `git rebase origin/main`
+5. Merge main into the current branch: `git merge origin/main`
 6. Report result
 
 ## On Conflict
 
-If rebase conflicts occur:
+If merge conflicts occur:
 1. Report conflicting files
-2. Abort rebase: `git rebase --abort`
-3. Suggest manual resolution or merge strategy
+2. Abort the merge: `git merge --abort`
+3. Suggest manual resolution
 
 ## Safety
 
 - Never force push
+- Never rebase: a pushed branch is updated by merging
 - Never modify main branch
 - Always preserve local commits

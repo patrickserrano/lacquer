@@ -1,6 +1,6 @@
 export const meta = {
   name: 'skill-tuning-loop',
-  description: 'For each skill: mine sessions for friction (or audit against skill-authoring-standard when evidence is thin), propose a bounded edit, validate against held-out cases before it ships',
+  description: 'For each skill: mine sessions for friction (or audit against the skill authoring bar when evidence is thin), propose a bounded edit, validate against held-out cases before it ships',
   phases: [
     { title: 'Mine', detail: 'read the skill (Haiku), search recorded sessions for friction (Sonnet)', model: 'claude-sonnet-5' },
     { title: 'Reflect', detail: 'identify recurring patterns, or audit directly when evidence is thin', model: 'claude-haiku-4-5' },
@@ -167,7 +167,7 @@ const results = await pipeline(
       `from 2+ sessions per pattern, tag them source: "session-evidence". State what the SKILL text (between the ` +
       `SKILL markers) currently says or omits, and what went wrong because of it.\n\n` +
       `If the session evidence above is thin or absent ("no friction found" for every session, or no sessions at ` +
-      `all), don't stop there — instead directly audit the SKILL text against this repo's skill-authoring-standard: ` +
+      `all), don't stop there — instead directly audit the SKILL text against this repo's skill authoring bar: ` +
       `tight trigger-oriented description (states WHEN to use it, not just what it is), single responsibility (no ` +
       `"and also" sections), instruction over exposition (cut throat-clearing, keep concrete/checkable steps), ` +
       `companion files only when they earn their keep, name matches its directory. Tag findings from this pass ` +
@@ -195,7 +195,7 @@ const results = await pipeline(
       `Propose a MINIMAL edit to the "${item.name}" skill addressing: ${JSON.stringify(prev.reflection.patterns)}\n\n` +
       `Current skill:\n${prev.currentSkill}\n\n` +
       `Bounded edit only — touch the lines implicated by the findings, preserve everything else. Follow this repo's ` +
-      `skill-authoring-standard (trigger-oriented description, instruction over exposition, no padding). If a ` +
+      `skill authoring bar (trigger-oriented description, instruction over exposition, no padding). If a ` +
       `finding itself rests on a tool/skill "doesn't exist" claim, do not implement that finding — drop it and ` +
       `address only the findings that don't depend on it, or return the skill unchanged if none remain. ` +
       `Return the full new SKILL.md content as a STRING VALUE in your structured output — this is a draft for a ` +
