@@ -135,6 +135,7 @@ a new CI job adds a row here, and a hook never runs weaker than its CI twin.
 migration cannot reach production without `DB Lint (Splinter)` and `DB Tests
 (pgTAP)` having passed on it, which is why the deploy job lives in `ci.yml`
 rather than a workflow of its own — `needs:` cannot reach across files.
+The job never runs when `.lacquer.toml` sets `[supabase].deploy_migrations = false`.
 
 Configure **either** a direct connection string, or the link route. The job
 **skips with a warning** rather than failing when neither is present, so a
