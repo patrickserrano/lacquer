@@ -291,6 +291,5 @@ job to your own copy means `lacquer audit` will show it as
 overwrite it (the clobber guard) rather than silently dropping your job.
 When you want to pull in a lacquer update to the rest of the file, either
 re-apply the `macos` job after `sync --force`, or promote this pattern into
-the lacquer properly once a third project needs it (see
-`skill-authoring-standard`'s placement guidance) so it stops being a
+the lacquer properly once a third project needs it so it stops being a
 per-project patch.

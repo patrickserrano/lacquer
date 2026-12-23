@@ -1,9 +1,9 @@
 ## Battery & Performance Patterns
 
 Apply these whenever touching widgets, animations, networking, or background
-work — see the `ios-performance-battery-patterns` skill for the concrete
-patterns (Timeline entry limits, animation cleanup, Low Power Mode guards,
-constrained-network config, observer/task cleanup under `@Observable`).
+work: limit WidgetKit timeline entries, stop animations in `.onDisappear`, guard
+expensive work on Low Power Mode, respect constrained and expensive networks, and
+remove observers and cancel tasks under `@Observable`.
 
 ## Swift 6 Concurrency & Default Actor Isolation
 
@@ -24,8 +24,9 @@ If the app target sets `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor` (approachable
 ## URL Validation Security Posture
 
 Validate every user-provided URL before it reaches `AVPlayer`, `URLSession`,
-or a `WKWebView` — see the `url-validation-security` skill for the
-positive-allowlist validator and where to apply it.
+or a `WKWebView` with a positive-allowlist validator: http/https only, a
+non-empty host, no userinfo, a byte-length cap, and no control characters or
+null bytes. Apply it at both the manager and service boundaries.
 
 ### Spotlight must never index build output
 

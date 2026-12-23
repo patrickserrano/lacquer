@@ -97,6 +97,19 @@ Edited, untracked, symlinked or project-owned files are preserved for review;
 the general orphan exit policy is unchanged. Existing `[baseline.relax] documentation` entries
 remain accepted. Other lint and formatting gates are unchanged.
 
+### `[supabase].deploy_migrations`
+
+```toml
+[supabase]
+deploy_migrations = false   # optional; default true
+```
+
+The managed supabase CI runs `supabase db push` on every merge to `main` as soon
+as its database secrets exist. `false` switches that job off, so adding a secret
+cannot start a deploy. Set it where this repository does not own the database's
+migrations, for example a database shared with other products. Checks and pgTAP
+are unaffected. Re-run `lacquer sync` after changing it.
+
 ## Recorded decisions: `lacquer decisions`
 
 Decisions were lost when they were paraphrased on the way into a brief, and the

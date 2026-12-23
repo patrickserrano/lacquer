@@ -762,7 +762,7 @@ jobs:
     # Those jobs are themselves gated on `changes`, so a docs-only push skips
     # them and skips this with them. That is correct: no migration, no deploy.
     needs: [check, database]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'{{SUPABASE_DEPLOY_OFF}}
     timeout-minutes: 10
     # Never two at once. Concurrent pushes would race `db push` against the same
     # project, and a partially applied migration is not something re-running

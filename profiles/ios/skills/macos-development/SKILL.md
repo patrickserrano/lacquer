@@ -7,9 +7,8 @@ description: Use when building or debugging a macOS app and the request involves
 
 Platform mechanics for macOS apps — windows, menus, sandboxing, AppKit bridging,
 ScreenCaptureKit, and where SwiftUI on macOS diverges from iOS. This complements
-narrower macOS skills already in this profile: `macos-ci-recipes` (CI-only) and
-`release-macos-spm-packaging` (SwiftPM scaffolding/build/packaging, no Xcode
-project). For visual/HIG conventions ("does this look like a real Mac app"),
+the narrower macOS skill in this profile, `macos-ci-recipes` (CI-only). For
+visual/HIG conventions ("does this look like a real Mac app"),
 see the third-party `mac-assed-mac-app-skill` — that skill covers appearance,
 this one covers the platform APIs underneath it.
 
@@ -36,10 +35,8 @@ directly rather than this skill.
    (which framework owns the view hierarchy) — the bridging type differs by
    direction, not just by "which framework's API do I need."
 4. For distribution questions, first determine whether the project has an
-   `.xcodeproj`/`.xcworkspace` or is pure SwiftPM — `release-macos-spm-packaging`
-   already owns the SwiftPM scaffold/build/package/notarize pipeline end to
-   end; only add net-new distribution guidance here (see
-   `references/direct-distribution.md`) rather than duplicating it.
+   `.xcodeproj`/`.xcworkspace` or is pure SwiftPM, then see
+   `references/direct-distribution.md`.
 5. Prefer this skill's `references/` over recalling WWDC session content from
    memory — API availability and gotchas below are the source of truth.
 
@@ -80,6 +77,5 @@ directly rather than this skill.
 
 Cross-platform SwiftUI fundamentals (state, navigation basics, animation),
 Swift Concurrency, and Core Data/CloudKit aren't macOS-specific — use
-`swiftui-expert-skill`, `swift-concurrency`, and `core-data-expert`
-respectively. iOS screen recording is ReplayKit, not ScreenCaptureKit — not
+`swiftui-expert-skill` and `swift-concurrency` for the first two. iOS screen recording is ReplayKit, not ScreenCaptureKit — not
 covered here.

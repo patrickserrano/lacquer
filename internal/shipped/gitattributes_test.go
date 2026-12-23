@@ -13,8 +13,8 @@ import (
 	"github.com/patrickserrano/lacquer/internal/sync"
 )
 
-// The lacquer ships 20 Python files, 207KB, into every project taking the ios
-// profile — xcode-build-orchestrator/scripts/*.py, xcode-compilation-analyzer,
+// The lacquer ships Python files into every project taking the ios profile —
+// xcode-disk-cleanup/scripts/*.py and
 // swiftui-expert-skill/scripts/instruments_parser/*.py — and it ships them once
 // per enabled tool directory. GitHub Linguist counted every byte toward the
 // language bar. Measured before this region existed: November read as MORE
@@ -72,7 +72,7 @@ func TestGitattributesRegionVendorsEverySkillDir(t *testing.T) {
 		// bytes in files, and `dir linguist-vendored` (no `/**`) marks the
 		// directory and leaves every file under it counted.
 		for _, path := range []string{
-			dir + "/xcode-build-orchestrator/scripts/benchmark_builds.py",
+			dir + "/xcode-disk-cleanup/scripts/xcode_disk_cleanup.py",
 			dir + "/swiftui-expert-skill/scripts/instruments_parser/xctrace.py",
 			dir + "/handoff/SKILL.md",
 		} {

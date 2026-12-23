@@ -1954,7 +1954,17 @@ type IOS struct {
 	PackageResolved string `toml:"package_resolved"`
 }
 
+// Supabase holds optional shared supabase-profile configuration.
+type Supabase struct {
+	// DeployMigrations = false switches off the managed "Deploy migrations" job,
+	// which otherwise starts pushing as soon as its secrets exist: for a project
+	// whose database this repository must not migrate on its own. Absent or true
+	// leaves the job as shipped.
+	DeployMigrations *bool `toml:"deploy_migrations"`
+}
+
 type Config struct {
+	Supabase   Supabase    `toml:"supabase"`
 	CI         CI          `toml:"ci"`
 	Web        Web         `toml:"web"`
 	IOS        IOS         `toml:"ios"`

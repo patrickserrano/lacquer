@@ -5,12 +5,10 @@ shipped directly (Developer ID) rather than through the Mac App Store. This
 covers the signing/notarization/packaging *mechanics*, which apply the same
 way regardless of how the app was built.
 
-**If the project is pure SwiftPM (no `.xcodeproj`)**, `release-macos-spm-packaging`
-already owns the full scaffold → build → package → sign → notarize pipeline
-end to end, including the `notarytool store-credentials` one-time setup and
-post-release verification (`codesign -dv`, `spctl -a -vvv -t exec`,
-`stapler validate`) — use that skill directly rather than re-deriving its
-scripts from the material here.
+**If the project is pure SwiftPM (no `.xcodeproj`)**, this profile ships no
+scaffold or packaging pipeline for it. Build the bundle with the project's own
+scripts, run the one-time `notarytool store-credentials` setup, and verify the
+result with `codesign -dv`, `spctl -a -vvv -t exec` and `stapler validate`.
 
 **If the project has an `.xcodeproj`/`.xcworkspace`**, this fleet does not
 yet have an equivalent end-to-end recipe (`release.yml` only covers App

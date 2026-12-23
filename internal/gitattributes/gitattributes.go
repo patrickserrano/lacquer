@@ -2,12 +2,12 @@
 // overrides that stop lacquer-shipped agent tooling from being counted as the
 // project's own source.
 //
-// The lacquer ships 20 Python files, 207KB, into every project that takes the
-// ios profile — xcode-build-orchestrator/scripts/*.py, xcode-compilation-
-// analyzer, swiftui-expert-skill/scripts/instruments_parser/*.py — and it ships
-// them once per enabled tool directory. A project declaring claude + codex gets
-// three copies (.agents/skills, .claude/skills, .codex/skills), which is ~620KB
-// of byte-identical Python landing in a Swift repository.
+// The lacquer ships Python files into every project that takes the ios profile —
+// xcode-disk-cleanup/scripts/*.py and
+// swiftui-expert-skill/scripts/instruments_parser/*.py — and it ships them once
+// per enabled tool directory, so a project declaring claude + codex carries
+// three byte-identical copies (.agents/skills, .claude/skills, .codex/skills) of
+// Python it did not write.
 //
 // GitHub Linguist counts every byte in the working tree toward the language bar
 // unless a path is marked otherwise, so that is exactly what the fleet's repo

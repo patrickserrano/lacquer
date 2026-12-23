@@ -135,7 +135,7 @@ These are hard rules -- violations are always bugs:
 
 - `references/latest-apis.md` -- **Read first for every task.** Deprecated-to-modern API transitions (iOS 15+ through iOS 26+)
 - `references/state-management.md` -- Property wrappers, data flow, `@Observable` migration
-- `references/view-structure.md` -- View extraction, container patterns, `@ViewBuilder` (for reordering/refactoring an existing view file's structure, DI, and Observation usage, use the `swiftui-view-refactor` skill instead)
+- `references/view-structure.md` -- View extraction, container patterns, `@ViewBuilder`
 - `references/list-patterns.md` -- ForEach identity, Table (iOS 16+), inline filtering pitfalls
 - `references/layout-best-practices.md` -- Layout patterns, GeometryReader alternatives
 - `references/accessibility-patterns.md` -- VoiceOver, Dynamic Type, grouping, traits

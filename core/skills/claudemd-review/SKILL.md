@@ -4,12 +4,8 @@ description: >
   Use right after being corrected on something a CLAUDE.md file should
   already have told you, when explicitly asked to review CLAUDE.md, or
   periodically after a session with a lot of back-and-forth — reviews THIS
-  conversation for friction and proposes a bounded CLAUDE.md edit. A
-  lightweight, single-session complement to skill-tuning-loop (which mines
-  many sessions and validates a proposal against held-out cases before
-  surfacing it — reach for that instead when the ask is "make this
-  systematic," not "check right now"). Own version of the dx plugin's
-  `/dx:review-claudemd`.
+  conversation for friction and proposes a bounded CLAUDE.md edit. Own version
+  of the dx plugin's `/dx:review-claudemd`.
 ---
 
 # CLAUDE.md Review
@@ -22,8 +18,7 @@ applied without the human reviewing it first.
 ## Process
 
 1. **Scan this conversation** for corrections, "no, actually", or repeated
-   clarifications — the same signal `skill-tuning-loop`'s Mine stage looks
-   for in past sessions, except you already have the transcript in context.
+   clarifications.
 2. **For each one, classify it:**
    - **Already covered, ignored anyway** — the relevant CLAUDE.md already
      says this; the fix is emphasis or clarity, not new content.
@@ -40,9 +35,5 @@ applied without the human reviewing it first.
    file, not you — CLAUDE.md is read on every session for every task in the
    project; a bad edit here is a bad edit everywhere.
 
-## When to reach for skill-tuning-loop instead
-
 This skill only ever sees one conversation, so it can mistake a one-off
-correction for a durable pattern. If the same friction keeps showing up
-across sessions and you want a validated, evidence-gated proposal rather
-than a quick check, that's what `skill-tuning-loop` is for.
+correction for a durable pattern. Say which it looks like.
