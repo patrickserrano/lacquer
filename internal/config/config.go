@@ -2241,6 +2241,28 @@ func rejectUnknownKeys(path string, md toml.MetaData) error {
 // filesystem paths, so untrusted manifests must not be able to reach outside the
 // intended directories.
 func Load(path string) (*Config, error) {
+	// Absolute, so a caller that loaded with a relative path still yields a root
+	// that means the same thing after any chdir — and so renders memoised by root
+	// key on it consistently.
+	root := filepath.Dir(path)
+	if abs, err := filepath.Abs(root); err == nil {
+		root = abs
+	}
+	return loadRooted(path, root)
+}
+
+// LoadWithoutTree is Load for a manifest read away from the repository it
+// describes, such as a copy of the file as some git ref has it. It applies every
+// check the text alone can answer and skips those that look for the declared
+// files on disk. Config.Root is left empty, so the result is for reading
+// settings, never for rendering or syncing a project.
+func LoadWithoutTree(path string) (*Config, error) {
+	return loadRooted(path, "")
+}
+
+// loadRooted is Load with the project root given. An empty root means there is no tree
+// to check the manifest against.
+func loadRooted(path, root string) (*Config, error) {
 	var cfg Config
 	md, err := toml.DecodeFile(path, &cfg)
 	if err != nil {
@@ -2249,13 +2271,7 @@ func Load(path string) (*Config, error) {
 	if err := rejectUnknownKeys(path, md); err != nil {
 		return nil, err
 	}
-	// Absolute, so a caller that loaded with a relative path still yields a root
-	// that means the same thing after any chdir — and so renders memoised by root
-	// key on it consistently.
-	cfg.Root = filepath.Dir(path)
-	if abs, err := filepath.Abs(cfg.Root); err == nil {
-		cfg.Root = abs
-	}
+	cfg.Root = root
 	if err := validateProject(cfg.Project); err != nil {
 		return nil, err
 	}

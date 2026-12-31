@@ -133,7 +133,9 @@ func ciRoundCap(ref string) (int, error) {
 	if err := os.WriteFile(path, out.Bytes(), 0o600); err != nil {
 		return 0, err
 	}
-	cfg, err := config.Load(path)
+	// The copy sits alone in a temp directory, and the tree beside this process
+	// is not the ref's: there is nothing to check the manifest's paths against.
+	cfg, err := config.LoadWithoutTree(path)
 	if err != nil {
 		return 0, fmt.Errorf("%s:.lacquer.toml does not load: %w", ref, err)
 	}
