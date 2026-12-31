@@ -227,6 +227,23 @@ func TestCIRoundCommandFailsClosedOnABadManifest(t *testing.T) {
 	}
 }
 
+// ci-round reads the ref's manifest on its own, away from the tree it
+// describes, so a `packages` entry (checked on disk by every other command)
+// must not stop it from reading the cap.
+func TestCIRoundCommandReadsAManifestThatDeclaresPackages(t *testing.T) {
+	a := project(t, "[project]\nname=\"x\"\n\n[[component]]\npath = \"ios\"\nprofiles = [\"ios\"]\nstack = \"ios\"\npackages = [\"Core\"]\n")
+	statefulGH(t, a)
+	step := func(sub string) {
+		t.Helper()
+		code, out, errs := ciRound(t, nil, sub, "7")
+		if code != 0 {
+			t.Fatalf("ci-round %s: exit %d, stdout %q, stderr %q; want 0", sub, code, out, errs)
+		}
+	}
+	step("begin")
+	step("status")
+}
+
 func TestCIRoundCommandUsageErrors(t *testing.T) {
 	project(t, "")
 	statefulGH(t, strings.Repeat("a", 40))

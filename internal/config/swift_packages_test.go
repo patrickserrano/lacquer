@@ -229,3 +229,29 @@ packages = ["alpha", "deep/er"]
 		t.Fatalf("packages on a package component were refused: %v", err)
 	}
 }
+
+// A manifest read away from its tree has no files to be checked against, so
+// LoadWithoutTree takes a packages entry on its text. The text rules still hold.
+func TestLoadWithoutTreeSkipsOnlyTheOnDiskPackageChecks(t *testing.T) {
+	write := func(body string) string {
+		p := filepath.Join(t.TempDir(), ".lacquer.toml")
+		if err := os.WriteFile(p, []byte(manifestHead+body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	p := write(appPackages(`["Missing"]`))
+	cfg, err := LoadWithoutTree(p)
+	if err != nil {
+		t.Fatalf("LoadWithoutTree refused a packages entry it cannot look for: %v", err)
+	}
+	if cfg.Root != "" {
+		t.Errorf("Root = %q, want empty", cfg.Root)
+	}
+	if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Errorf("Load accepted a missing package: %v", err)
+	}
+	if _, err := LoadWithoutTree(write(appPackages(`["../Outside"]`))); err == nil {
+		t.Error("LoadWithoutTree accepted an entry that leaves the component")
+	}
+}
