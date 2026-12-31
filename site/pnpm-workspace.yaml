@@ -19,3 +19,11 @@ allowBuilds:
 overrides:
   "source-map-js@<1.2.2": ">=1.2.2 <2"
   "postcss-selector-parser@<7.1.6": ">=7.1.6 <8"
+  # svgo 4.1 (under astro) asks for css-select 6 and css-what 7, which keep
+  # css-what and domutils below their fixed releases. css-select 7 requires the
+  # fixed ones. Drop both when svgo depends on css-select 7 and css-what 8.
+  "css-select@<7": ">=7 <8"
+  "css-what@<8.1.0": ">=8.1.0 <9"
+  # Drop these two when astro and starlight require the fixed releases.
+  "vite@<8.3.7": ">=8.3.7 <9"
+  "semver@<7.8.6": ">=7.8.6 <8"
