@@ -20,6 +20,63 @@ Tests step**. Each value must be an integer from 1 to 360, and the step limit
 must not exceed the job limit, including when the other value is omitted.
 These settings do not change test selection or other jobs' timeouts.
 
+The rendered `timeout-minutes` of each heavy Mac job is its working limit plus
+60: the time the job may wait for the host's heavy-job slot (see below).
+
+## What runs when
+
+| Event | Mac jobs |
+|---|---|
+| Pull request | `Lint` and `Test` (and `Watch Tests` when declared). `Build (Release)` only when the diff can reach it. |
+| Push to the default branch, same tree as the pull request's green run | None. The run reuses the pull request's result. |
+| Push to the default branch, tree differs (the branch moved after the pull request's last run) | None. The run is recorded as `deferred`; the nightly run tests the combined branch. |
+| Any other push | Everything. |
+| Nightly (`schedule`) | Everything, unless a full green run of this exact commit already exists. Then nothing. |
+| Release | The release workflow accepts only a full green run (tests and Release build) of the exact commit, and starts one if there is none. |
+
+**Build (Release) on a pull request.** It is skipped only when every changed
+file is a doc, a string or asset catalog, or a Swift source whose changed lines
+all sit outside every `#if` block that a build configuration can switch
+(`#if DEBUG`, `#if !DEBUG`, or any custom flag; `#else` branches included).
+Platform tests such as `#if os(iOS)` and `#if canImport(UIKit)` do not count.
+Every other file builds Release: a project or package file, a build setting, a
+workflow, an entitlement, a script, a file of a kind the list does not name.
+So does any diff the step cannot read.
+
+A Swift change outside every such block can still break only Release, for
+example a call to a helper that exists only under `#if DEBUG`. It can reach the
+default branch. The nightly run finds it, and it cannot ship: the release
+workflow builds Release on the exact commit first.
+
+**The run record.** Every run's `CI OK` job uploads `test-selection.json` with a
+`mode`: `full` (tests and Release build), `tests` (Release build skipped),
+`reused`, `deferred`, `proven` (the nightly found an earlier full run) or
+`none`. The release workflow reads it and accepts `full` only.
+
+**A crashed test host fails the job.** `xcodebuild` relaunches a test host that
+exits unexpectedly and runs the tests that are left. A crash that belongs to no
+single test fails none of them, so the run exits 0. `Test` and `Watch Tests`
+read the raw `xcodebuild` log and fail when it says the host was restarted.
+
+## One heavy job per Mac
+
+`Build (Release)`, `Test`, `Watch Tests` and the release archive each wait for
+one host-wide slot in their first step and give it back in their last. Two
+repositories' jobs, or two runners on the same Mac, therefore never build or
+boot a simulator side by side. A GitHub `concurrency` group cannot do this: it
+ends at the repository.
+
+- The slot is an exclusive `flock(2)` on `/Users/Shared/ci-heavy-job.lock`, held
+  by a small background process for the length of the job.
+- It is given back when the job's last step runs (`if: always()`), when the
+  runner's worker process is gone, at the job's own time limit, or when the
+  holding process dies. The lock is the kernel's, so no stale file can hold it.
+- A job waits up to 60 minutes, then runs anyway with a
+  `No heavy-job slot` warning. The slot keeps the machine usable; it never fails
+  a check.
+- Any other workflow on the same Mac joins by holding `flock` on the same file
+  while it does heavy work.
+
 ## Failing on Swift warnings in your own sources
 
 Some Swift 6 diagnostics (the `[#SendableMetatypes]` group is one) stay

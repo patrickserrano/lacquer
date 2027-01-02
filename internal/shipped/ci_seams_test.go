@@ -23,7 +23,7 @@ func TestCISeamsDefaultRender(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]string{"ci.yml": "d2732845e11049bb86e9743766df5d6eef4b8f8e8cd9c494545c22f1fa34d807", "release.yml": "65b872681bc293aae6d09c33af7589bee80f843a63b9012cd7dddc3b6f8feecd"} {
+	for name, want := range map[string]string{"ci.yml": "73a19b9064f59dfbc7b5504ee4a52ff0869dc76e9dad54c6fae84ee52c66e438", "release.yml": "8c56a38bc91136b5a608e417fe3812415264028b2321c87aba4dc81f54e97f7b"} {
 		raw, err := os.ReadFile(filepath.Join(root(t), "profiles/ios/workflows", name))
 		if err != nil {
 			t.Fatal(err)
@@ -57,8 +57,10 @@ func TestCISeamsCustomTimeoutRender(t *testing.T) {
 		if err := yaml.Unmarshal([]byte(custom), &doc); err != nil {
 			t.Fatal(err)
 		}
-		if doc.Jobs["test"].Timeout != 90 {
-			t.Fatalf("test job timeout = %d", doc.Jobs["test"].Timeout)
+		// The configured 90 minutes of work, plus the wait for the host's
+		// heavy-job slot that the job's first step may spend.
+		if want := 90 + tokens.HeavySlotWaitMinutes; doc.Jobs["test"].Timeout != want {
+			t.Fatalf("test job timeout = %d, want %d", doc.Jobs["test"].Timeout, want)
 		}
 		found := false
 		for _, st := range doc.Jobs["test"].Steps {
@@ -72,10 +74,13 @@ func TestCISeamsCustomTimeoutRender(t *testing.T) {
 		if !found {
 			t.Fatal("Run Tests absent")
 		}
-		if doc.Jobs["build-release"].Timeout != 25 {
+		if doc.Jobs["build-release"].Timeout != 25+tokens.HeavySlotWaitMinutes {
 			t.Fatal("build timeout changed")
 		}
-		restored := strings.Replace(custom, "timeout-minutes: 90", "timeout-minutes: 20", 1)
+		// The job limit appears twice now: as the job's timeout (with the slot
+		// wait on top) and as the minutes the slot's holder may keep the slot.
+		restored := strings.Replace(custom, "timeout-minutes: 150", "timeout-minutes: 80", 1)
+		restored = strings.Replace(restored, "SLOT_HOLD_MINUTES: 90", "SLOT_HOLD_MINUTES: 20", 1)
 		restored = strings.Replace(restored, "timeout-minutes: 60", "timeout-minutes: 10", 1)
 		if restored != defaults {
 			t.Fatal("custom timeouts changed more than the two limits, including test selection")

@@ -81,16 +81,22 @@ jobs:
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-2vcpu-ubuntu-2404' }}
     # The release needs a FULL, green CI OK from the iOS CI workflow on this
     # exact commit (D5): a pull-request run never counts, nor does another
-    # workflow's CI OK (#508). When iOS CI never ran on the commit (the push
-    # path filter skips one that touched no Swift component) this job
-    # dispatches a full run and waits for it, so the bound has to cover one iOS
-    # CI run on a busy Mac: up to 5 minutes for the run to appear, then up to
-    # 120 for it to finish. That is the Mac jobs' own limits run back to back
-    # on one dedicated runner (Lint, Build (Release) at 25, Test at 20, Watch
-    # Tests at 20) plus room to queue behind other repositories' work. The job
-    # timeout sits above the script's 125 minutes so the script, not the
-    # runner, is what stops and says why. A release that already has its run
-    # spends a minute here, as before.
+    # workflow's CI OK (#508). FULL means the tests and the Release build.
+    #
+    # This is the safety net under three things iOS CI no longer does at once:
+    # a pull request may skip its Release build, a merge whose tree its pull
+    # request did not test waits for the nightly run, and a commit that
+    # touched no Swift component never starts iOS CI at all. In each case no
+    # run proves the commit, so this job dispatches a full run of it and waits.
+    # The bound has to cover one iOS CI run on a busy Mac: up to 5 minutes for
+    # the run to appear, then up to 120 for it to finish. That is the Mac
+    # jobs' own working limits run back to back (Lint, Build (Release) at 25,
+    # Test at 20, Watch Tests at 20) plus room to wait for the host's
+    # heavy-job slot behind other repositories' work. A run that waits longer
+    # than that blocks the release, which is then re-run; it never lets one
+    # through. The job timeout sits above the script's 125 minutes so the
+    # script, not the runner, is what stops and says why. A release that
+    # already has its run spends a minute here, as before.
     timeout-minutes: 140
     permissions:
       # A job-level block REPLACES the workflow default, so `contents` has to be
@@ -187,7 +193,7 @@ jobs:
               *) why="run $1 is from $(jq -r '.path // "an unnamed workflow"' <<< "$run"), not the iOS CI workflow"; return 1 ;;
             esac
             case "$2:$(jq -r '.event' <<< "$run")" in
-              pr:pull_request|release:push|release:workflow_dispatch) ;;
+              pr:pull_request|release:push|release:workflow_dispatch|release:schedule) ;;
               *) why="run $1 is a $(jq -r '.event' <<< "$run") run, which cannot prove this release"; return 1 ;;
             esac
             state=$(jq -r '"\(.status)/\(.conclusion)"' <<< "$run")
@@ -199,13 +205,24 @@ jobs:
           }
 
           # accept_run <run id>: the one rule, for a push run, a dispatched run,
-          # or a push run that reused a PR run (D4b):
+          # the nightly scheduled run, or a push run that reused a PR run (D4b):
           #   - iOS CI's own run, on THIS commit, not a pull-request run;
           #   - completed and green, CI OK included;
           #   - its record is for this commit's tree and says mode `full`, or
           #     says `reused` and names a PR run that itself passes the same
           #     checks (iOS CI, green, FULL, this tree).
           # Anything else, a missing record included, is not accepted.
+          #
+          # FULL means the tests AND the Release build. iOS CI now has three
+          # ways to be green with less than that behind it, and each is a mode
+          # this rule refuses, so the release starts its own full run instead:
+          #   - `tests`: a pull request whose Release build was skipped. A push
+          #     that reused one says `reused`, and the PR run it names fails
+          #     the FULL check below;
+          #   - `deferred`: a merge whose tree differs from the tree its pull
+          #     request tested (main moved), left for the nightly run;
+          #   - `proven`: a nightly run that found an earlier full run and ran
+          #     nothing itself. That earlier run is what gets accepted.
           accept_run() {
             local mode reused_id
             green_ios_run "$1" release || return 1
@@ -458,7 +475,9 @@ jobs:
   build-and-deploy:
     name: Build and Deploy ${{ matrix.product.name }} to TestFlight
     runs-on: [self-hosted, macOS, ARM64, dedicated]
-    timeout-minutes: 45
+    # 45 minutes of work plus the wait for the host's heavy-job slot (the first
+    # step): an archive and another repository's test run never share the Mac.
+    timeout-minutes: 105
     # One leg per shippable app. A project that declares no [[product]] gets a
     # single entry synthesised from [project], so this is the SAME shape it had
     # before a matrix existed — twelve single-app projects see no behaviour
@@ -510,6 +529,16 @@ jobs:
       HAS_SENTRY_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN != '' && secrets.SENTRY_ORG != '' && secrets.SENTRY_PROJECT != '' }}
 
     steps:
+      # One heavy job per Mac at a time, across every repository and runner on
+      # it. internal/tokens/heavy_slot.go says how the slot is held and what
+      # frees it when a job dies. The job's timeout-minutes carries the wait.
+      - name: Wait for this host's heavy-job slot
+        timeout-minutes: 65
+        env:
+          SLOT_HOLD_MINUTES: 45
+        run: |
+{{IOS_HEAVY_SLOT_SCRIPT}}
+
       - name: Checkout
         uses: actions/checkout@v7
         with:
@@ -1380,6 +1409,12 @@ jobs:
           else
             security lock-keychain "$KEYCHAIN"
           fi
+
+      # Last, and always: the slot's holder also lets go by itself when this
+      # job's runner process ends or its time limit passes.
+      - name: Free this host's heavy-job slot
+        if: always()
+        run: rm -f "$RUNNER_TEMP/heavy-slot/held"
 
   notify-on-failure:
     name: Notify on Failure

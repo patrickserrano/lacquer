@@ -132,6 +132,8 @@ func CIWatchTestJob(cfg *config.Config, prefix string) string {
 		"@@WATCH_RUNTIME_OVERRIDE@@", watchRuntimeOverride(cfg),
 		"@@SECRETS_SEED@@", watchSecretsSeed(cfg.Products(), prefix),
 		"@@PACKAGE_RESOLVED_BOOTSTRAP@@", PackageResolvedBootstrap(cfg),
+		"@@HEAVY_SLOT_WAIT@@", heavySlotWaitStep("20"),
+		"@@HEAVY_SLOT_FREE@@", heavySlotFreeStep,
 	).Replace(watchJobBody)
 	b.WriteString(body)
 	return b.String()
@@ -197,8 +199,9 @@ const watchJobHeader = `
     # self-hosted runner. Identical to the Test job's condition on purpose.
     # 'needs.changes.outputs.xcodeproj': a pre-code component has nothing to
     # test yet.
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.code == 'true' && needs.changes.outputs.xcodeproj == 'true' && needs.changes.outputs.reuse != 'true'
-    timeout-minutes: 20
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.code == 'true' && needs.changes.outputs.xcodeproj == 'true' && needs.changes.outputs.reuse != 'true' && needs.changes.outputs.hold != 'true'
+    # 20 minutes of work plus the wait for the host's heavy-job slot.
+    timeout-minutes: 80
     strategy:
       # One product's watch suite failing must not cancel another's: a cancelled
       # sibling reports no result at all, and CI OK reads a cancellation as a
@@ -229,6 +232,7 @@ const watchJobBody = `
       WATCH_SIM_PREFIX: ${{ matrix.watch.sim_prefix }}
       WATCH_DESTINATION_PREFIX: ${{ matrix.watch.destination_prefix }}
     steps:
+@@HEAVY_SLOT_WAIT@@
       - name: Verify the toolchain
         run: |
           set -uo pipefail
@@ -502,6 +506,36 @@ const watchJobBody = `
           echo "Watch suite $WATCH_TEST_TARGET: $TOTAL tests, result $RESULT."
           echo "Watch tests ($WATCH_TEST_TARGET): $TOTAL executed, $RESULT" >> "$GITHUB_STEP_SUMMARY"
 
+      # A green test run must not hide a crashed test host.
+      #
+      # xcodebuild relaunches a test host that exits unexpectedly and goes on
+      # with the tests that are left. A crash that belongs to no one test (a
+      # trap on a background queue after the test that caused it returned, a
+      # crash between two tests) fails none of them: every test passes,
+      # xcodebuild exits 0, and the job was green with a crash report on the
+      # runner. The one trace is a line in xcodebuild's raw output, which the
+      # log formatter drops, so it is read from the tee'd raw log.
+      #
+      # It runs whether the tests passed or failed, so a red run whose failures
+      # follow from a crash says so too. It does not run when the tests never
+      # started: that is another step's failure to report.
+      - name: Fail on a crashed test host
+        if: ${{ !cancelled() && (steps.tests.conclusion == 'success' || steps.tests.conclusion == 'failure') }}
+        env:
+          RAW_LOG: watch-xcodebuild.log
+        run: |
+          if [ ! -f "$RAW_LOG" ]; then
+            echo "::error::$RAW_LOG is missing although the tests ran, so a crashed test host cannot be ruled out."
+            exit 1
+          fi
+          restarts=$(grep -c 'Restarting after unexpected exit, crash, or test timeout' "$RAW_LOG" || true)
+          if [ "${restarts:-0}" -gt 0 ]; then
+            echo "::error title=Test host crashed::xcodebuild relaunched the test host $restarts time(s) in this run ('Restarting after unexpected exit, crash, or test timeout' in $RAW_LOG). A crash that belongs to no single test fails none of them, so every test can pass. The crash report (.ips) is in ~/Library/Logs/DiagnosticReports on the runner; the lines before each restart follow."
+            grep -a -n -B 25 'Restarting after unexpected exit, crash, or test timeout' "$RAW_LOG" | tail -120
+            exit 1
+          fi
+          echo "The test host was never relaunched ($RAW_LOG)."
+
       - name: Upload Watch Test Results
         uses: actions/upload-artifact@v7
         if: always()
@@ -531,4 +565,6 @@ const watchJobBody = `
             echo "Deleting this run's watch simulator: $id"
             xcrun simctl shutdown "$id" 2>/dev/null || true
             xcrun simctl delete "$id" 2>/dev/null || true
-          done`
+          done
+
+@@HEAVY_SLOT_FREE@@`

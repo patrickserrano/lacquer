@@ -264,10 +264,16 @@ What counts, and what does not:
 
 - **iOS CI's own run.** A green `CI OK` from another workflow (web, supabase)
   on the same SHA does not count. The check run is traced to its workflow run.
-- **A push or dispatched run, never a pull-request run.** Its run record
-  (`test-selection.json`) must say `full` for this commit's tree, or `reused`
-  naming a PR run that itself was FULL and green on the same tree (a push to
-  main reuses a PR run only when the trees are identical).
+- **A push, dispatched or nightly scheduled run, never a pull-request run.**
+  Its run record (`test-selection.json`) must say `full` for this commit's
+  tree, or `reused` naming a PR run that itself was FULL and green on the same
+  tree (a push to main reuses a PR run only when the trees are identical).
+- **FULL means the tests and the Release build.** Three green runs are less
+  than that, and the gate treats each as no proof: `tests` (a pull request
+  whose Release build was skipped, and any push that reused it), `deferred` (a
+  merge whose tree differs from the tree its pull request tested, left for the
+  nightly run) and `proven` (a nightly run that ran nothing because an earlier
+  full run exists; that earlier run is the one that counts).
 - **No run that proves it** (iOS CI never ran on the commit because it touched
   no Swift component, or its run is green but its record expired or says less
   than `full`): the gate dispatches a full iOS CI run on the release ref and

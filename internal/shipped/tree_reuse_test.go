@@ -23,7 +23,8 @@ import (
 // Branch protection's `strict` is off on purpose (the Test job's comment), so a
 // squash-merged tree is NOT guaranteed to equal the tree that was tested. The
 // tree, not the PR number or the head SHA, is what makes reuse safe without it,
-// and TestMergeWhoseTreeDiffersRunsCIOnMain is the fixture that proves it.
+// and TestMergeWhoseTreeDiffersIsDeferredToTheNightlyRun is the fixture that
+// proves a differing tree is never reused.
 
 // reuseDoc is the slice of the rendered iOS ci.yml these tests read.
 type reuseDoc struct {
@@ -227,18 +228,13 @@ func TestPushReusesAnIdenticalTreesFullGreenRun(t *testing.T) {
 	}
 }
 
-// The decision's own fail path, verbatim in intent: "a merge whose tree differs
-// (main moved) must run CI on main". The PR run is FULL and green and its record
-// names the same PR and the same head SHA, so only a TREE comparison refuses it.
-func TestMergeWhoseTreeDiffersRunsCIOnMain(t *testing.T) {
-	dir, sha, _ := commitRepo(t)
-	f := reuseFixture(t, sha, "2222222222222222222222222222222222222222")
-	res := runReuse(t, f, dir, sha, nil)
-	assertFull(t, res, "tested tree 2222222222222222222222222222222222222222, but this merge is tree")
-	if !strings.Contains(res.out, "2222222222222222222222222222222222222222") {
-		t.Errorf("the log does not name the tree the PR run tested:\n%s", res.out)
-	}
-}
+// "A merge whose tree differs (main moved) must run CI on main" was this
+// decision's own fail path, and TestMergeWhoseTreeDiffersRunsCIOnMain pinned
+// it. That changed on 2027-01-02: such a merge is deferred to the nightly run,
+// and the release gate is what refuses the commit until a full run exists.
+// lighter_ci_test.go holds the tests for both halves
+// (TestMergeWhoseTreeDiffersIsDeferredToTheNightlyRun here,
+// TestReleaseStartsAFullRunWhenMainMoved for the gate).
 
 // A SELECTED run is never reused: it skipped tests on purpose. Authored before
 // any selected run exists, because it is what keeps Unit 3 honest.
