@@ -364,6 +364,9 @@ func TestTheNightlyDoesNotStartBesideARunOfTheSameCommit(t *testing.T) {
 // The nightly run must not share the default branch's concurrency group:
 // GitHub keeps one pending run per group, so a merge during a long nightly
 // would wait behind it and a second merge would cancel the first one's run.
+// For the same reason the nightly group names the ref: a nightly run started
+// by hand on another branch would otherwise replace the default branch's
+// pending one.
 func TestTheNightlyRunHasItsOwnConcurrencyGroup(t *testing.T) {
 	var doc struct {
 		Concurrency struct {
@@ -374,7 +377,7 @@ func TestTheNightlyRunHasItsOwnConcurrencyGroup(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(renderIOSCI(t, soloConfig())), &doc); err != nil {
 		t.Fatal(err)
 	}
-	const want = "${{ github.workflow }}-${{ github.event.inputs.nightly == 'true' && 'nightly' || github.ref }}"
+	const want = "${{ github.workflow }}-${{ github.event.inputs.nightly == 'true' && format('nightly-{0}', github.ref) || github.ref }}"
 	if doc.Concurrency.Group != want {
 		t.Errorf("concurrency group = %q, want %q", doc.Concurrency.Group, want)
 	}

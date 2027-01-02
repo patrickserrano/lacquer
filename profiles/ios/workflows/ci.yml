@@ -84,10 +84,13 @@ concurrency:
   # only ONE pending run per group: a merge during a long nightly run would
   # wait behind it, a second merge would cancel the first one's pending run,
   # and a pending nightly would be cancelled the same way. Two nightly runs
-  # still queue behind each other. Running beside a push run costs nothing:
+  # of one branch still queue behind each other. The ref is part of the
+  # nightly group for the same one-pending-run reason: a nightly run started
+  # by hand on another branch must not cancel the default branch's waiting
+  # one. Running beside a push run costs nothing:
   # the host's heavy-job slot serialises the Mac work, and ios-nightly.yml
   # does not start a nightly while a run of the same commit is still going.
-  group: ${{ github.workflow }}-${{ github.event.inputs.nightly == 'true' && 'nightly' || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.inputs.nightly == 'true' && format('nightly-{0}', github.ref) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

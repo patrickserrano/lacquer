@@ -108,7 +108,7 @@ jobs:
 
           # Three attempts, and only a 5xx or no answer at all is tried again.
           # A retry after a POST that GitHub did accept starts a second nightly
-          # run; that is harmless, because the nightly runs share one
+          # run; that is harmless, because the nightly runs of one ref share a
           # concurrency group, so the second waits and then finds the commit
           # proven by the first.
           attempt=1

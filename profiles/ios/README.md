@@ -61,7 +61,8 @@ going (that run decides), and a night on which the run cannot be started is
 red.
 
 The run it starts is iOS CI's own, named `iOS CI nightly`, in a concurrency
-group of its own so that it never holds up or cancels a merge's run. It skips
+group of its own per branch, so that it never holds up or cancels a merge's
+run and a nightly started by hand on another branch never cancels this one. It skips
 every Mac job when the head commit's tests are already proven green: iOS CI
 has, on this commit, a green dispatched run (an earlier nightly, or a release's
 full run) or a green push run whose record says the whole test suite ran for
