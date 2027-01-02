@@ -17,7 +17,11 @@ VIOLATIONS=0
 
 # Find @Model Swift files, skipping build output and vendored dependency sources
 # (whose models are not ours to fix).
-mapfile -t MODEL_FILES < <(grep -rl "@Model" "$SOURCE_DIR" --include="*.swift" \
+# A read loop, not mapfile: macOS ships bash 3.2, which has no mapfile.
+MODEL_FILES=()
+while IFS= read -r file; do
+  MODEL_FILES+=("$file")
+done < <(grep -rl "@Model" "$SOURCE_DIR" --include="*.swift" \
   --exclude-dir=DerivedData --exclude-dir='DerivedData-*' \
   --exclude-dir=.build --exclude-dir=Pods --exclude-dir=Carthage \
   --exclude-dir=.git 2>/dev/null || true)
