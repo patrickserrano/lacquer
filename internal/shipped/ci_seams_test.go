@@ -23,7 +23,7 @@ func TestCISeamsDefaultRender(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]string{"ci.yml": "94b581ab3dd2957d26fe03d9f34365da2009a95ddb147a9fc83b63658c3d47eb", "release.yml": "c72c9eea7477b5aed03105f0ed45565600891686bd99a794c5416f089fdf5701"} {
+	for name, want := range map[string]string{"ci.yml": "a5093b40d63b3a5b2fa795911a9e984619eb18cc97bafaf3f7b38abc53b00893", "release.yml": "c72c9eea7477b5aed03105f0ed45565600891686bd99a794c5416f089fdf5701"} {
 		raw, err := os.ReadFile(filepath.Join(root(t), "profiles/ios/workflows", name))
 		if err != nil {
 			t.Fatal(err)
