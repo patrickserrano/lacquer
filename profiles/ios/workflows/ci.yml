@@ -1235,7 +1235,25 @@ jobs:
           # the project. Guarded on project.yml so a project with no XcodeGen
           # spec (xcodeproj committed with no generator) is unaffected.
           if [ -f "{{COMPONENT_PREFIX}}project.yml" ]; then
-            (cd {{COMPONENT_PREFIX}}. && xcodegen generate)
+            # XcodeGen exits 0 when it cannot find its own default build
+            # settings, the SettingPresets directory installed beside its
+            # binary. It prints 'No "base" settings found', writes a project
+            # without them, and the build fails much later on an empty
+            # PRODUCT_NAME ("Multiple commands produce '.../.app'", "Could not
+            # find test host"). A spec that turns the presets off never asks
+            # for them and prints nothing. No pipe into tee here: without
+            # pipefail that would hide xcodegen's own exit status.
+            genlog="$(mktemp "${RUNNER_TEMP:-/tmp}/xcodegen.XXXXXX")"
+            genstatus=0
+            (cd {{COMPONENT_PREFIX}}. && xcodegen generate) > "$genlog" 2>&1 || genstatus=$?
+            cat "$genlog"
+            if [ "$genstatus" -ne 0 ]; then
+              exit "$genstatus"
+            fi
+            if grep -qE '^No "[^"]+" settings found' "$genlog"; then
+              echo "::error::XcodeGen on this runner could not find its default build settings (the lines above), so the project it wrote has none of them. Install XcodeGen with its share/xcodegen/SettingPresets directory beside the binary, as a Homebrew install has."
+              exit 1
+            fi
           fi{{IOS_PACKAGE_RESOLVED_BOOTSTRAP}}
 
       # A declared xcodeproj that doesn't exist on disk yet is expected for a
@@ -1638,7 +1656,25 @@ jobs:
           # the project. Guarded on project.yml so a project with no XcodeGen
           # spec (xcodeproj committed with no generator) is unaffected.
           if [ -f "{{COMPONENT_PREFIX}}project.yml" ]; then
-            (cd {{COMPONENT_PREFIX}}. && xcodegen generate)
+            # XcodeGen exits 0 when it cannot find its own default build
+            # settings, the SettingPresets directory installed beside its
+            # binary. It prints 'No "base" settings found', writes a project
+            # without them, and the build fails much later on an empty
+            # PRODUCT_NAME ("Multiple commands produce '.../.app'", "Could not
+            # find test host"). A spec that turns the presets off never asks
+            # for them and prints nothing. No pipe into tee here: without
+            # pipefail that would hide xcodegen's own exit status.
+            genlog="$(mktemp "${RUNNER_TEMP:-/tmp}/xcodegen.XXXXXX")"
+            genstatus=0
+            (cd {{COMPONENT_PREFIX}}. && xcodegen generate) > "$genlog" 2>&1 || genstatus=$?
+            cat "$genlog"
+            if [ "$genstatus" -ne 0 ]; then
+              exit "$genstatus"
+            fi
+            if grep -qE '^No "[^"]+" settings found' "$genlog"; then
+              echo "::error::XcodeGen on this runner could not find its default build settings (the lines above), so the project it wrote has none of them. Install XcodeGen with its share/xcodegen/SettingPresets directory beside the binary, as a Homebrew install has."
+              exit 1
+            fi
           fi{{IOS_PACKAGE_RESOLVED_BOOTSTRAP}}
 
       # Keep Spotlight out of the build output, before anything creates it.
@@ -2028,7 +2064,25 @@ jobs:
           # the project. Guarded on project.yml so a project with no XcodeGen
           # spec (xcodeproj committed with no generator) is unaffected.
           if [ -f "{{COMPONENT_PREFIX}}project.yml" ]; then
-            (cd {{COMPONENT_PREFIX}}. && xcodegen generate)
+            # XcodeGen exits 0 when it cannot find its own default build
+            # settings, the SettingPresets directory installed beside its
+            # binary. It prints 'No "base" settings found', writes a project
+            # without them, and the build fails much later on an empty
+            # PRODUCT_NAME ("Multiple commands produce '.../.app'", "Could not
+            # find test host"). A spec that turns the presets off never asks
+            # for them and prints nothing. No pipe into tee here: without
+            # pipefail that would hide xcodegen's own exit status.
+            genlog="$(mktemp "${RUNNER_TEMP:-/tmp}/xcodegen.XXXXXX")"
+            genstatus=0
+            (cd {{COMPONENT_PREFIX}}. && xcodegen generate) > "$genlog" 2>&1 || genstatus=$?
+            cat "$genlog"
+            if [ "$genstatus" -ne 0 ]; then
+              exit "$genstatus"
+            fi
+            if grep -qE '^No "[^"]+" settings found' "$genlog"; then
+              echo "::error::XcodeGen on this runner could not find its default build settings (the lines above), so the project it wrote has none of them. Install XcodeGen with its share/xcodegen/SettingPresets directory beside the binary, as a Homebrew install has."
+              exit 1
+            fi
           fi{{IOS_PACKAGE_RESOLVED_BOOTSTRAP}}
 
       # Keep Spotlight out of the build output, before anything creates it.
