@@ -2353,18 +2353,13 @@ jobs:
           #
           # The fallback above only fires when the pinned runtime is ABSENT. An
           # installed-but-old runtime therefore holds forever: the host upgrades
-          # Xcode, the pin does not move, and nothing says so. That is not
-          # hypothetical -- the pin sat at iOS-26-2 while the host ran Xcode 27,
-          # two majors behind, and the fallback never fired because 26.2 was
-          # still installed.
+          # Xcode, the pin does not move, and nothing says so.
           #
-          # It cost a real failure that looked like a product bug. FoundationModels
-          # proxies simulator inference to the HOST's modelmanagerd, and the host's
-          # instruct_300m.safety adapter stopped carrying the prompt template in
-          # the shape an iOS 26.x runtime asks for. Measured across three runtimes
-          # on one host: 26.2 failed, 26.5 failed, 27.0 skipped cleanly. Most
-          # frameworks do not care about this pairing; the ones that do fail in
-          # ways that read as your code being broken.
+          # A runtime a major behind the host can fail in ways that look like a
+          # product bug: FoundationModels proxies simulator inference to the
+          # HOST's modelmanagerd, which answers in the shape the host's own
+          # version expects. Most frameworks do not care about this pairing; the
+          # ones that do fail in ways that read as your code being broken.
           #
           # A warning, not an error: a lagging pin is usually fine and a hard
           # failure here would block every repository the day Apple ships a major.

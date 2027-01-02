@@ -7,13 +7,13 @@ import (
 
 // After a test session, xcodebuild starts its own child, `simctl diagnose -l -b
 // --timeout=600`, to collect simulator diagnostics into the xcresult, on a
-// failing run always and on a passing one intermittently. On the pinned iOS 27.0
-// runtime that child outlived the rendered 10-minute step: the suite had
-// finished in under 30 s and the job sat red or hung until the step was killed,
-// which also orphaned the diagnose process on the shared runner.
+// failing run always and on a passing one intermittently. That child can outlive
+// the rendered 10-minute step: the suite has finished in under 30 s and the job
+// sits red or hangs until the step is killed, which also orphans the diagnose
+// process on the shared runner.
 //
 // `-collect-test-diagnostics never` removes the collection and nothing else.
-// Measured on a throwaway app with a planted host crash (iOS 27.0): the crash
+// Measured on a throwaway app with a planted host crash: the crash
 // report, with its faulting thread, stays attached to the failing test in the
 // xcresult and in ~/Library/Logs/DiagnosticReports, and the run exits in about
 // 90 s instead of about 640 s. `on-failure` was measured too and does not help:
