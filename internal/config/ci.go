@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -21,6 +22,70 @@ type CI struct {
 	// for warnings that are known and accepted. A pointer so an explicit empty
 	// string (invalid) is told apart from an absent key (the default path).
 	IOSOwnSourceWarningsAllowlistSetting *string `toml:"ios_own_source_warnings_allowlist"`
+
+	// IOSRunnerLabelSetting is the custom runner label of the iOS CI jobs that
+	// only test: Lint, Build (Release), Test and Watch Tests. A pointer so an
+	// explicit empty string (invalid) is told apart from an absent key (the
+	// default label). The release workflow never reads it: signing and the
+	// archive stay on DefaultIOSRunnerLabel whatever this says.
+	IOSRunnerLabelSetting *string `toml:"ios_runner_label"`
+}
+
+// DefaultIOSRunnerLabel is the custom label every self-hosted Mac job asks for
+// when the manifest names none, and the one the release workflow always asks
+// for.
+const DefaultIOSRunnerLabel = "dedicated"
+
+// IOSRunnerLabel returns the configured label for the iOS CI test jobs, or
+// DefaultIOSRunnerLabel.
+func (c CI) IOSRunnerLabel() string {
+	if c.IOSRunnerLabelSetting != nil {
+		return *c.IOSRunnerLabelSetting
+	}
+	return DefaultIOSRunnerLabel
+}
+
+// IOSRunnerLabelIsCustom reports whether the test jobs ask for a label other
+// than the one the release workflow uses.
+func (c CI) IOSRunnerLabelIsCustom() bool {
+	return c.IOSRunnerLabel() != DefaultIOSRunnerLabel
+}
+
+// runnerLabelVal is what a runner label may be here. It is written unquoted
+// into a YAML flow sequence and into the actionlint label list, so it admits
+// no character either would read as syntax.
+var runnerLabelVal = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// reservedRunnerLabels are labels a Mac test job must not be given: the three
+// the job already lists, and the ones that select a Linux runner, on which a
+// job that needs Xcode would queue for ever or fail at its first step. Compared
+// without regard to case, as GitHub compares labels.
+var reservedRunnerLabels = []string{
+	"self-hosted", "macos", "arm64", "linux", "windows", "x64", "arm",
+	"pi-gate", "ubuntu-latest", "macos-latest", "windows-latest",
+}
+
+func validateIOSRunnerLabel(c CI) error {
+	if c.IOSRunnerLabelSetting == nil {
+		return nil
+	}
+	label := *c.IOSRunnerLabelSetting
+	if label == "" {
+		return fmt.Errorf("[ci].ios_runner_label must not be empty; omit the key to use %q", DefaultIOSRunnerLabel)
+	}
+	if !runnerLabelVal.MatchString(label) {
+		return fmt.Errorf("[ci].ios_runner_label %q must be 1 to 64 letters, digits, dots, underscores or hyphens, starting with a letter or digit", label)
+	}
+	lower := strings.ToLower(label)
+	for _, reserved := range reservedRunnerLabels {
+		if lower == reserved {
+			return fmt.Errorf("[ci].ios_runner_label %q is not a label of your own: the job already asks for self-hosted, macOS and ARM64, and the others select a runner that has no Xcode", label)
+		}
+	}
+	if strings.HasPrefix(lower, "blacksmith-") || strings.HasPrefix(lower, "ubuntu-") {
+		return fmt.Errorf("[ci].ios_runner_label %q names a hosted Linux runner, which has no Xcode", label)
+	}
+	return nil
 }
 
 // DefaultOwnSourceWarningsAllowlist is where the gate looks for allowlisted
@@ -66,6 +131,9 @@ func validateCI(c CI) error {
 		}
 	}
 	if err := validateOwnSourceWarnings(c); err != nil {
+		return err
+	}
+	if err := validateIOSRunnerLabel(c); err != nil {
 		return err
 	}
 	if c.IOSTestStepTimeoutMinutes() > c.IOSTestJobTimeoutMinutes() {

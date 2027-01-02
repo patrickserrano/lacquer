@@ -228,7 +228,12 @@ The rule below matters only when authoring a **brand-new** job:
 
 Xcode-touching work (build/test/lint/archive/sign/release) uses
 `runs-on: [self-hosted, macOS, ARM64, dedicated]` — never a GitHub-hosted
-macOS runner (`macos-latest`) or a stray self-hosted label like `mac-mini`. A
+macOS runner (`macos-latest`) or a stray self-hosted label like `mac-mini`.
+The one exception is rendered, not hand-written: a project that sets
+`[ci].ios_runner_label` has that label in place of `dedicated` on the CI jobs
+that only test (Lint, Build (Release), Test, Watch Tests). A job that signs or
+archives always stays on `dedicated`, so never copy the test jobs' label onto
+one. A
 pure script/REST-call job with no Xcode dependency (a docs publish, a
 deploy) uses the hosted Linux runner expression below instead — don't tie up
 the Mac for work that doesn't need it.

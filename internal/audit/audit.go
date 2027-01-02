@@ -130,7 +130,7 @@ func regions(lacquerRoot string, cfg *config.Config, plan []assets.Asset) ([]reg
 	// regions rather than markdown, and both are derived rather than read off
 	// disk; a region sync writes but audit does not re-derive is a region that
 	// audit reports as an orphan forever.
-	srcs = append(srcs, regionSrc{actionlint.Name, actionlint.Key, actionlint.Body(), "", actionlint.Syntax})
+	srcs = append(srcs, regionSrc{actionlint.Name, actionlint.Key, actionlint.Body(cfg.CI.IOSRunnerLabel()), "", actionlint.Syntax})
 	return append(srcs, regionSrc{gitattributes.Name, gitattributes.Key, gitattributes.Body(cfg), "", gitattributes.Syntax}), nil
 }
 

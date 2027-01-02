@@ -157,7 +157,11 @@ func Run(lacquerRoot, projectRoot string, force bool) (Result, error) {
 	// region rather than shipped as a file because three fleet repositories keep
 	// LFS filters and their own linguist rules in theirs.
 	regions = append(regions, regionWrite{gitattributes.Name, gitattributes.Key, gitattributes.Body(cfg), "", gitattributes.Syntax})
-	regions = append(regions, regionWrite{actionlint.Name, actionlint.Key, actionlint.Body(), "", actionlint.Syntax})
+	// The label list follows the manifest: a project whose iOS CI test jobs ask
+	// for a runner label of its own has that label declared here too, or
+	// actionlint would reject the workflows this same sync writes.
+	runnerLabels := []string{cfg.CI.IOSRunnerLabel()}
+	regions = append(regions, regionWrite{actionlint.Name, actionlint.Key, actionlint.Body(runnerLabels...), "", actionlint.Syntax})
 
 	// Check the YAML merge before any region or asset is written.
 	actionPath, err := safepath.Resolve(projectRoot, actionlint.Name)
@@ -171,7 +175,7 @@ func Run(lacquerRoot, projectRoot string, force bool) (Result, error) {
 	if err != nil && !os.IsNotExist(err) {
 		return Result{}, err
 	}
-	if _, err := actionlint.Merge(string(actionData), ver); err != nil {
+	if _, err := actionlint.Merge(string(actionData), ver, runnerLabels...); err != nil {
 		return Result{}, fmt.Errorf("merge actionlint: %w", err)
 	}
 
@@ -291,7 +295,7 @@ func Run(lacquerRoot, projectRoot string, force bool) (Result, error) {
 	// Writes: substitute + merge region bodies.
 	for _, r := range regions {
 		body, _ := tokens.Substitute(r.body, tokens.Values(cfg, r.prefix))
-		if err := mergeInto(projectRoot, r.rel, r.key, ver, body, r.syntax); err != nil {
+		if err := mergeInto(projectRoot, r.rel, r.key, ver, body, r.syntax, runnerLabels); err != nil {
 			return Result{}, err
 		}
 	}
@@ -332,7 +336,11 @@ func Run(lacquerRoot, projectRoot string, force bool) (Result, error) {
 // against symlinked directories), reads the target (a missing file is treated as
 // empty), merges the managed region, and writes it back, creating parent
 // directories as needed.
-func mergeInto(projectRoot, rel, key string, ver version.Version, body string, syn region.Syntax) error {
+//
+// runnerLabels is read for one file only: the actionlint configuration, whose
+// region is placed inside a YAML sequence by actionlint.Merge rather than by
+// the region syntax, and which must list the labels the manifest chose.
+func mergeInto(projectRoot, rel, key string, ver version.Version, body string, syn region.Syntax, runnerLabels []string) error {
 	target, err := safepath.Resolve(projectRoot, rel)
 	if err != nil {
 		return fmt.Errorf("resolve %s: %w", rel, err)
@@ -349,7 +357,7 @@ func mergeInto(projectRoot, rel, key string, ver version.Version, body string, s
 	}
 	merged, err := syn.Merge(string(existing), key, ver, body)
 	if rel == actionlint.Name {
-		merged, err = actionlint.Merge(string(existing), ver)
+		merged, err = actionlint.Merge(string(existing), ver, runnerLabels...)
 	}
 	if err != nil {
 		return fmt.Errorf("merge %s region in %s: %w", key, target, err)

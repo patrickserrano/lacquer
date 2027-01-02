@@ -63,24 +63,54 @@ func CheckHostedRunsOn(runsOn string) error {
 	return ValidHostedValue(fallback)
 }
 
+// LabelList is every custom label the rendered workflows ask for: Labels, then
+// each of project's labels that Labels does not already hold, in the order
+// given. project carries the labels a manifest may choose (today the iOS CI
+// test jobs' runner label); with none, or with only labels already listed, the
+// result is exactly Labels, so a project that sets nothing keeps the region it
+// has, byte for byte.
+func LabelList(project ...string) []string {
+	list := strings.Split(Labels, "\n")
+	for _, label := range project {
+		if label == "" {
+			continue
+		}
+		known := false
+		for _, have := range list {
+			if have == label {
+				known = true
+				break
+			}
+		}
+		if !known {
+			list = append(list, label)
+		}
+	}
+	return list
+}
+
 // Body is the managed portion of the self-hosted-runner.labels sequence.
-func Body() string { return "    - " + strings.ReplaceAll(Labels, "\n", "\n    - ") }
+func Body(project ...string) string {
+	return "    - " + strings.Join(LabelList(project...), "\n    - ")
+}
 
 // Merge inserts a region inside the labels sequence, avoiding duplicate YAML
 // keys when a project already declares self-hosted runners. Initial adoption
 // converts flow-style sequences to block style, retaining comments and values;
 // subsequent syncs replace only the marked bytes.
-func Merge(content string, v version.Version) (string, error) {
-	block, err := Syntax.Merge("", Key, v, Body())
+//
+// project is passed to LabelList: the labels this project's manifest chose.
+func Merge(content string, v version.Version, project ...string) (string, error) {
+	block, err := Syntax.Merge("", Key, v, Body(project...))
 	if err != nil {
 		return "", err
 	}
 	if strings.Contains(content, "lacquer:"+Key+":") {
-		merged, err := Syntax.Merge(content, Key, v, Body())
+		merged, err := Syntax.Merge(content, Key, v, Body(project...))
 		if err != nil {
 			return "", err
 		}
-		if err := Check([]byte(merged)); err != nil {
+		if err := Check([]byte(merged), project...); err != nil {
 			return "", err
 		}
 		return merged, nil
@@ -162,7 +192,7 @@ func Merge(content string, v version.Version) (string, error) {
 	lines := strings.Split(out.String(), "\n")
 	lines[line] = strings.TrimSuffix(block, "\n")
 	merged := strings.Join(lines, "\n")
-	if err := Check([]byte(merged)); err != nil {
+	if err := Check([]byte(merged), project...); err != nil {
 		return "", err
 	}
 	return merged, nil
@@ -178,7 +208,9 @@ func mappingValue(node *yaml.Node, key string) *yaml.Node {
 }
 
 // Check fails on missing labels, including an empty but valid configuration.
-func Check(data []byte) error {
+// project is passed to LabelList, so a label the manifest chose is required
+// exactly as the shipped ones are.
+func Check(data []byte, project ...string) error {
 	var cfg struct {
 		Runner struct {
 			Labels []string `yaml:"labels"`
@@ -191,7 +223,7 @@ func Check(data []byte) error {
 	for _, label := range cfg.Runner.Labels {
 		have[label] = true
 	}
-	for _, label := range strings.Split(Labels, "\n") {
+	for _, label := range LabelList(project...) {
 		if !have[label] {
 			return fmt.Errorf("actionlint config is missing runner label %q", label)
 		}

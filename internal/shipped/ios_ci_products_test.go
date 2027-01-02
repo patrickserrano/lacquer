@@ -149,6 +149,11 @@ var legacyIOSCITokens = map[string]string{
 	// is opt-in, so a project that does not set it renders what it always did.
 	"{{IOS_CI_OWN_SOURCE_WARNINGS_BUILD}}": "",
 	"{{IOS_CI_OWN_SOURCE_WARNINGS_TEST}}":  "",
+	// The literal label every Mac job carried before [ci].ios_runner_label
+	// existed. A project that does not set it must render this, so the test
+	// jobs of a project that has not chosen a second machine never leave the
+	// runners they are on.
+	"{{IOS_CI_RUNNER_LABEL}}": "dedicated",
 }
 
 // iosCITokenRe finds every IOS_CI_* placeholder in the template.

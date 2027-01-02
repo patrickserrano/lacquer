@@ -33,7 +33,7 @@ permissions:
 jobs:
   cleanup:
     name: Cleanup Runner
-    runs-on: [self-hosted, macOS, ARM64, dedicated]
+    {{IOS_CLEANUP_RUNS_ON}}
     timeout-minutes: 10
     env:
       # Scheduled runs have no inputs: standard, for real.
