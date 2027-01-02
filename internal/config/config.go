@@ -97,13 +97,13 @@ type Project struct {
 	// DEVELOPER_DIR at a versioned bundle would fail every build the moment it
 	// was written. What IS achievable is making a toolchain change loud.
 	//
-	// The failure this exists for: Xcode 27.0 landed on the shared host
-	// mid-session and turned a project's `main` red on a merge whose own PR run
-	// had passed four minutes earlier. Nothing in the diff was implicated,
-	// nothing in the job summary said "toolchain", and the first local symptom
-	// was `unable to spawn process '.../embeddedBinaryValidationUtility' (No
-	// such file or directory)` for a file that exists — the real cause, an
-	// unaccepted licence, was two layers down in a different log.
+	// The failure this exists for: a new Xcode lands on the shared host
+	// mid-session and turns a project's `main` red on a merge whose own PR run
+	// passed minutes earlier. Nothing in the diff is implicated, nothing in the
+	// job summary says "toolchain", and the first local symptom is `unable to
+	// spawn process '.../embeddedBinaryValidationUtility' (No such file or
+	// directory)` for a file that exists — the real cause, an unaccepted
+	// licence, is two layers down in a different log.
 	//
 	// Leaving it unset still buys the two things that cost nothing: the version
 	// is echoed into every Mac job, so a change is visible in the log rather
@@ -1371,11 +1371,11 @@ type SimulatorPlatform struct {
 	RuntimeOS        string
 	DownloadPlatform string
 	// DeviceType is the simctl device type to create. Measured on this fleet's
-	// runner (watchOS 27.0): `simctl create` of this type produces a device that
+	// runner: `simctl create` of this type produces a device that
 	// `simctl list pairs` does not list — which is the property the tests need.
 	DeviceType string
 	// ReadyService is the launchd label the setup step polls for once the device
-	// reports booted. It is NOT SpringBoard: measured on a booted watchOS 27.0
+	// reports booted. It is NOT SpringBoard: measured on a booted watchOS
 	// simulator, `launchctl list` carries `com.apple.Carousel` and no SpringBoard
 	// at all, so the iOS job's readiness poll copied across would always time out
 	// and warn on a device that was in fact ready.
@@ -1396,13 +1396,12 @@ type RuntimePin struct {
 // DefaultRuntimePin is the fleet's ONE simulator runtime pin. The iOS Test job
 // and the watch-test job both render from it, so they cannot disagree.
 //
-// There used to be two: ci.yml's `PINNED_RUNTIME="…iOS-27-0"` literal and a
-// `watchOS-27-0` string in the platform table below. They agreed, which is the
-// only reason the second one went unnoticed; the next bump would have moved one.
-// Moving a runtime is not a harmless change either: a sync that moved the pin
-// from 26.2 to 27.0 crash-looped two consumers' test hosts. It sits at 27.2
-// because the runner host's 27.0 runtime is listed as ready but cannot create a
-// device ("runtime path not found").
+// One pin, not a literal in ci.yml plus a string in the platform table below:
+// two that agree go unnoticed until a bump moves only one of them.
+// Moving a runtime is not a harmless change either: a sync that moves the pin
+// can crash-loop a consumer's test hosts. And pin a runtime the runner host can
+// create a device on: one it lists as ready can still fail with "runtime path
+// not found".
 //
 // A var rather than a const only so a test can move it to a value nobody would
 // hard-code and prove both jobs follow. Nothing else assigns it. Bump it when the
