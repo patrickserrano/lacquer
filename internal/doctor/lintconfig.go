@@ -2,7 +2,9 @@ package doctor
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,7 +30,16 @@ func checkConfig(check, root, component string) error {
 		if err != nil {
 			return err
 		}
-		return actionlint.Check(data)
+		// The manifest may name a runner label of its own for the iOS CI test
+		// jobs; the synced file must list that one as well. A project root with
+		// no manifest is checked against the shipped labels alone.
+		var project []string
+		if cfg, err := config.Load(filepath.Join(root, ".lacquer.toml")); err == nil {
+			project = append(project, cfg.CI.IOSRunnerLabel())
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return actionlint.Check(data, project...)
 	case "biome-ignores":
 		cfg, err := config.Load(filepath.Join(root, ".lacquer.toml"))
 		if err != nil {

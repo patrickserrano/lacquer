@@ -23,6 +23,68 @@ These settings do not change test selection or other jobs' timeouts.
 The rendered `timeout-minutes` of each heavy Mac job is its working limit plus
 60: the time the job may wait for the host's heavy-job slot (see below).
 
+## A second Mac for the test jobs
+
+Every Mac job asks for `[self-hosted, macOS, ARM64, dedicated]`. To let another
+machine share the testing without ever being handed a release, give the test
+jobs a runner label of their own:
+
+```toml
+[ci]
+ios_runner_label = "test-mac"
+```
+
+| Job | Label with the setting |
+|---|---|
+| `Lint`, `Build (Release)`, `Test`, `Watch Tests` | the one you named |
+| The release workflow's archive-and-upload job | `dedicated`, always |
+| `Cleanup Runner` | one leg for each of the two |
+
+Put the new label on every runner that should take test jobs, the existing
+ones included, **before** a project that names it merges: a job whose label no
+online runner carries waits in the queue. A machine that must not sign gets
+the new label and not `dedicated`. A project that sets nothing renders the
+same `runs-on` lines as before, so it stays on the `dedicated` runners.
+
+The label is also added to the managed list in `.github/actionlint.yaml`. It
+must be one plain label (letters, digits, `.`, `_`, `-`; at most 64
+characters) and not one the job already lists or one that selects a Linux
+runner.
+
+**What a second machine needs.** The test jobs keep nothing on one host: the
+proof that a commit was tested is read from the GitHub API and the run's
+artifact, and the heavy-job slot and the cleanup locks are per host on purpose.
+What each machine must have for itself:
+
+- Xcode at `/Applications/Xcode.app`, or `DEVELOPER_DIR` set in the runner's
+  own environment to the Xcode it should use. The test jobs no longer set
+  `DEVELOPER_DIR` for the whole workflow, which used to override the runner's
+  value; each job's `Verify the toolchain` step keeps the runner's and falls
+  back to the fixed path. It never reads `xcode-select`. Licence accepted and
+  first-launch tasks done for that Xcode.
+- The same Xcode version as the other machines. A project that sets
+  `xcode_version` fails by name on a machine that differs; one that does not
+  is built by whichever Xcode the job lands on.
+- The pinned iOS simulator runtime (and the watchOS one, for a project with
+  watch tests). Without it the Test job falls back to the newest installed
+  runtime with a warning, so two machines would test on two iOS versions.
+- `swiftlint`, `xcodegen`, `jq` and `git-lfs` on the runner's `PATH`, at the
+  versions the other machines have: none of them is pinned by the workflow,
+  and a different SwiftLint is a different set of rules. `xcbeautify` is
+  installed by Homebrew on first use, so `brew` must be on `PATH` too.
+  SwiftFormat is pinned and downloads itself.
+- Network access to GitHub releases (the pinned SwiftFormat and the lacquer
+  binary) and to the Actions cache.
+
+The first run of each project on a new machine is slower: DerivedData and the
+Swift package checkout live in that runner's own work directory and start
+empty, with the Actions cache as the fallback for packages.
+
+`Cleanup Runner` cleans only the runner its job lands on. With two labels it
+sends one leg to each every night from every repository, and the per-runner
+stamp makes a repeat visit a no-op; which runner a leg lands on, among those
+that carry its label, is the queue's choice and not the workflow's.
+
 ## What runs when
 
 | Event | Mac jobs |

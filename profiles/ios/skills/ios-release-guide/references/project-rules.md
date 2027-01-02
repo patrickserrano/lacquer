@@ -17,8 +17,10 @@ For product matrices and watch tests, read the `ios-ci-configuration` skill.
 - **A version train closes permanently once its version reaches `READY_FOR_SALE`.** Uploading another build against that same marketing version fails with **error 90186** ("Invalid Pre-Release Train"), no matter the build number. A shipped app needs a **version bump** to accept a new build. In a repo shipping several apps, this is why one release trigger must never fan out to every product: the already-shipped one can only fail.
 
 **The toolchain is asserted, not inherited.** Every macOS job starts with a
-`Verify the toolchain` step, and the workflow sets `DEVELOPER_DIR` explicitly
-rather than taking whatever `xcode-select` points at. On a shared self-hosted
+`Verify the toolchain` step, and `DEVELOPER_DIR` is set explicitly rather than
+taking whatever `xcode-select` points at: the release workflow sets one fixed
+path, and each CI test job keeps a value the runner set for itself and falls
+back to that same path. On a shared self-hosted
 host the installed Xcode is HOST state: it changes with no PR, no warning, and
 the first symptom is a red `main` on an unrelated merge. That happened —
 Xcode 27.0 landed mid-session and turned a project's `main` red on a commit
@@ -36,9 +38,11 @@ exactly that state and costs nothing.
 xcode_version = "27.0"   # optional; "27.0 (27A266a)" pins the build too
 ```
 
-Declaring it is an ASSERTION, not a path pin — these runners carry one Xcode
-upgraded in place, so a versioned `DEVELOPER_DIR` would name a bundle that does
-not exist. Declaring nothing still echoes the version into every job, so a
+Declaring it is an ASSERTION, not a path pin — a runner with one Xcode
+upgraded in place has no versioned bundle for a versioned `DEVELOPER_DIR` to
+name. (A machine that keeps several says which one CI uses by setting
+`DEVELOPER_DIR` in its runner's own environment, which the CI test jobs
+honour.) Declaring nothing still echoes the version into every job, so a
 silent upgrade becomes visible in the log instead of inferred from a failure.
 
 ## Release archives go to the archive volume, not the repository

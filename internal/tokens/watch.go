@@ -109,7 +109,9 @@ func CIWatchTestJob(cfg *config.Config, prefix string) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString(watchJobHeader)
+	// The same label as Lint, Build (Release) and Test: a watch suite is a test
+	// job, and must follow them onto whichever runners the project sends them to.
+	b.WriteString(strings.Replace(watchJobHeader, "@@RUNS_ON@@", macRunsOn(cfg.CI.IOSRunnerLabel()), 1))
 	for _, l := range legs {
 		fmt.Fprintf(&b, "\n          - product: %q", l.product)
 		fmt.Fprintf(&b, "\n            slug: %q", l.slug)
@@ -134,6 +136,7 @@ func CIWatchTestJob(cfg *config.Config, prefix string) string {
 		"@@PACKAGE_RESOLVED_BOOTSTRAP@@", PackageResolvedBootstrap(cfg),
 		"@@HEAVY_SLOT_WAIT@@", heavySlotWaitStep("20"),
 		"@@HEAVY_SLOT_FREE@@", heavySlotFreeStep,
+		"@@DEVELOPER_DIR@@", developerDirScript("          "),
 	).Replace(watchJobBody)
 	b.WriteString(body)
 	return b.String()
@@ -193,7 +196,7 @@ const watchJobHeader = `
     # test destination, 'platform=iOS Simulator'. Projects solved that with a
     # hand-written workflow, which the uncovered-target audit then reported as a
     # violation -- the lacquer forcing a workaround and auditing the workaround.
-    runs-on: [self-hosted, macOS, ARM64, dedicated]
+    runs-on: @@RUNS_ON@@
     needs: [lint, changes]
     # SECURITY: same-repo guard -- fork-PR code must not build/test on the
     # self-hosted runner. Identical to the Test job's condition on purpose.
@@ -236,6 +239,7 @@ const watchJobBody = `
       - name: Verify the toolchain
         run: |
           set -uo pipefail
+@@DEVELOPER_DIR@@
           # The LICENCE check, not the version assertion. An unaccepted Xcode
           # licence after a host upgrade does not report itself as one: the
           # observed first symptom is a missing-file error for a file that is

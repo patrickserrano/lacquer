@@ -12,6 +12,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/patrickserrano/lacquer/internal/actionlint"
+	"github.com/patrickserrano/lacquer/internal/audit"
 	"github.com/patrickserrano/lacquer/internal/baseline"
 	"github.com/patrickserrano/lacquer/internal/config"
 	"github.com/patrickserrano/lacquer/internal/tokens"
@@ -40,25 +41,50 @@ func TestIOSWorkflowActionlintWithShellcheck(t *testing.T) {
 	gateProducts.CI.IOSFailOnOwnSourceWarnings = true
 	customAllowlist := "ci/warning allowlist.txt"
 	gateProducts.CI.IOSOwnSourceWarningsAllowlistSetting = &customAllowlist
+	// A runner label of the project's own moves the test jobs (the generated
+	// watch job among them) and turns the cleanup job into a matrix; both files
+	// are linted against the label list the same manifest produces.
+	ownLabel := withRunnerLabel("second-mac")
 	for name, c := range map[string]*config.Config{"defaults": soloConfig(), "products": twoIOSProducts(), "options": cfg,
-		"own-source warnings gate": gateSolo, "own-source warnings gate with products and a custom allowlist": gateProducts} {
+		"own-source warnings gate": gateSolo, "own-source warnings gate with products and a custom allowlist": gateProducts,
+		"a runner label of the project's own": ownLabel} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			workflow := filepath.Join(dir, "ci.yml")
+			workflow, cleanup := filepath.Join(dir, "ci.yml"), filepath.Join(dir, "cleanup-ci.yml")
 			if err := os.WriteFile(workflow, []byte(renderIOSCI(t, c)), 0600); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.WriteFile(cleanup, []byte(renderIOSWorkflow(t, "cleanup-ci.yml", c, "")), 0600); err != nil {
+				t.Fatal(err)
+			}
 			configPath := filepath.Join(dir, "actionlint.yaml")
-			body, err := actionlint.Merge("", version.Version{Major: 1})
+			body, err := actionlint.Merge("", version.Version{Major: 1}, c.CI.IOSRunnerLabel())
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(configPath, []byte(body), 0600); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command("actionlint", "-config-file", configPath, "-pyflakes=", workflow)
+			cmd := exec.Command("actionlint", "-config-file", configPath, "-pyflakes=", workflow, cleanup)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("actionlint with ShellCheck: %v\n%s", err, out)
+			}
+			// The negative control for the label list: without the project's
+			// label in it, actionlint must reject the same workflows. Otherwise
+			// the pass above would say nothing about the list.
+			if !c.CI.IOSRunnerLabelIsCustom() {
+				return
+			}
+			shippedOnly, err := actionlint.Merge("", version.Version{Major: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(configPath, []byte(shippedOnly), 0600); err != nil {
+				t.Fatal(err)
+			}
+			out, err := exec.Command("actionlint", "-config-file", configPath, "-shellcheck=", "-pyflakes=", workflow, cleanup).CombinedOutput()
+			if err == nil || !strings.Contains(string(out), c.CI.IOSRunnerLabel()) {
+				t.Fatalf("actionlint accepted a runner label its configuration does not list (err=%v):\n%s", err, out)
 			}
 		})
 	}
@@ -132,7 +158,28 @@ func TestWebAndSupabaseActionlintWithShellcheck(t *testing.T) {
 // Compare actual runs-on values in synced workflows with the production list,
 // not another handwritten test config. A new workflow label must fail here.
 func TestActionlintLabelsEqualRenderedWorkflowLabels(t *testing.T) {
+	t.Run("no setting", func(t *testing.T) { checkSyncedLabelsEqualTheList(t, "") })
+	// With a runner label of the project's own, the synced workflows ask for it
+	// and the synced list declares it: the two come from the same manifest key.
+	t.Run("a runner label of the project's own", func(t *testing.T) { checkSyncedLabelsEqualTheList(t, "second-mac") })
+}
+
+func checkSyncedLabelsEqualTheList(t *testing.T, ownLabel string) {
 	p := fromFixture(t, "multistack")
+	if ownLabel != "" {
+		manifest := filepath.Join(p.root, ".lacquer.toml")
+		f, err := os.OpenFile(manifest, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fmt.Fprintf(f, "\n[ci]\nios_runner_label = %q\n", ownLabel); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		p.commit("name a runner label for the iOS test jobs")
+	}
 	p.sync()
 	files, err := filepath.Glob(filepath.Join(p.root, ".github/workflows/*.yml"))
 	if err != nil {
@@ -149,9 +196,7 @@ func TestActionlintLabelsEqualRenderedWorkflowLabels(t *testing.T) {
 			t.Fatal(err)
 		}
 		var workflow struct {
-			Jobs map[string]struct {
-				RunsOn any `yaml:"runs-on"`
-			} `yaml:"jobs"`
+			Jobs map[string]labelJob `yaml:"jobs"`
 		}
 		if err := yaml.Unmarshal(data, &workflow); err != nil {
 			t.Fatal(err)
@@ -172,6 +217,15 @@ func TestActionlintLabelsEqualRenderedWorkflowLabels(t *testing.T) {
 					if !ok {
 						t.Fatalf("non-string runs-on in %s", file)
 					}
+					// A label taken from the job's matrix stands for every leg.
+					if s == "${{ matrix.label }}" {
+						legs := job.labelLegs()
+						if len(legs) == 0 {
+							t.Fatalf("%s: runs-on reads matrix.label, and the job has no such matrix", file)
+						}
+						labels = append(labels, legs...)
+						continue
+					}
 					labels = append(labels, s)
 				}
 			default:
@@ -189,12 +243,21 @@ func TestActionlintLabelsEqualRenderedWorkflowLabels(t *testing.T) {
 		got = append(got, label)
 	}
 	sort.Strings(got)
-	want := strings.Split(actionlint.Labels, "\n")
+	want := actionlint.LabelList(ownLabel)
 	sort.Strings(want)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("workflow custom labels=%q; managed labels=%q", got, want)
 	}
-	if err := actionlint.Check([]byte(p.read(actionlint.Name))); err != nil {
+	if err := actionlint.Check([]byte(p.read(actionlint.Name)), ownLabel); err != nil {
 		t.Fatal(err)
 	}
+	// The synced file is the one the project lints with: the real tool must
+	// accept the synced workflows against it, and audit must find nothing to
+	// report about a region this same manifest produced.
+	for _, row := range rowsOf(t, p) {
+		if row.Dest == actionlint.Name && row.Status != audit.OK {
+			t.Errorf("audit reports the synced label list as %+v", row)
+		}
+	}
+	runActionlint(t, p)
 }

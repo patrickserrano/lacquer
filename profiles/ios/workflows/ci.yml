@@ -54,13 +54,14 @@ on:
 # `pull-requests: read`; every other job keeps the default below, and
 # internal/shipped/workflow_permissions_test.go pins that. Caches, artifacts and
 # step summaries use the Actions runtime token, not GITHUB_TOKEN.
-# Pinned explicitly rather than inherited from `xcode-select`. On a shared
-# self-hosted host, whatever xcode-select points at is host state that changes
-# without a PR — see the "Verify the toolchain" step for the incident this
-# addresses. This names the path; the step asserts the VERSION, because these
-# runners carry one Xcode upgraded in place and a versioned path would not exist.
-env:
-  DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+#
+# No workflow-level DEVELOPER_DIR. It used to be set here, to one fixed path,
+# and a workflow-level value overrides the runner's own environment: a runner
+# on a machine with more than one Xcode, which names the one CI should use by
+# setting DEVELOPER_DIR, was given the other. Each Mac job's "Verify the
+# toolchain" step now settles it (the runner's value, else the same fixed
+# path; never `xcode-select`, which is host state that changes without a PR)
+# and hands it to the job's later steps. The step asserts the VERSION.
 
 permissions:
   contents: read
@@ -913,7 +914,7 @@ jobs:
 
   lint:
     name: Lint
-    runs-on: [self-hosted, macOS, ARM64, dedicated]
+    runs-on: [self-hosted, macOS, ARM64, {{IOS_CI_RUNNER_LABEL}}]
     needs: changes
     # Skip on docs-only PRs (no Swift / lint-config change). Skipped counts as
     # passing for the CI OK aggregator.
@@ -941,7 +942,7 @@ jobs:
       - name: Verify the toolchain
         run: |
           set -euo pipefail
-          echo "DEVELOPER_DIR=${DEVELOPER_DIR:-<unset, inheriting xcode-select>}"
+{{IOS_DEVELOPER_DIR_SCRIPT}}
           if ! xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1; then
             echo "::error::Xcode's first-launch tasks are not complete on this runner — most often an unaccepted licence after an upgrade. Every xcodebuild and simctl call will fail, and NOT with a message that says so. Run: sudo xcodebuild -license accept && sudo xcodebuild -runFirstLaunch"
             exit 1
@@ -1467,7 +1468,7 @@ jobs:
 
   build-release:
     name: Build (Release){{IOS_CI_PRODUCT_SUFFIX}}
-    runs-on: [self-hosted, macOS, ARM64, dedicated]
+    runs-on: [self-hosted, macOS, ARM64, {{IOS_CI_RUNNER_LABEL}}]
     needs: [lint, changes]
     # Runs on every push and dispatch that runs at all, and on a pull request
     # whenever `release_build` is not `false`.
@@ -1521,7 +1522,7 @@ jobs:
       - name: Verify the toolchain
         run: |
           set -euo pipefail
-          echo "DEVELOPER_DIR=${DEVELOPER_DIR:-<unset, inheriting xcode-select>}"
+{{IOS_DEVELOPER_DIR_SCRIPT}}
           if ! xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1; then
             echo "::error::Xcode's first-launch tasks are not complete on this runner — most often an unaccepted licence after an upgrade. Every xcodebuild and simctl call will fail, and NOT with a message that says so. Run: sudo xcodebuild -license accept && sudo xcodebuild -runFirstLaunch"
             exit 1
@@ -1877,7 +1878,7 @@ jobs:
 
   test:
     name: Test{{IOS_CI_PRODUCT_SUFFIX}}
-    runs-on: [self-hosted, macOS, ARM64, dedicated]
+    runs-on: [self-hosted, macOS, ARM64, {{IOS_CI_RUNNER_LABEL}}]
     needs: [lint, changes]
     # Runs on every pull request that touches code, and on a push or dispatch
     # unless the reuse step in `changes` holds it back: a merge whose tree a
@@ -1927,7 +1928,7 @@ jobs:
       - name: Verify the toolchain
         run: |
           set -euo pipefail
-          echo "DEVELOPER_DIR=${DEVELOPER_DIR:-<unset, inheriting xcode-select>}"
+{{IOS_DEVELOPER_DIR_SCRIPT}}
           if ! xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1; then
             echo "::error::Xcode's first-launch tasks are not complete on this runner — most often an unaccepted licence after an upgrade. Every xcodebuild and simctl call will fail, and NOT with a message that says so. Run: sudo xcodebuild -license accept && sudo xcodebuild -runFirstLaunch"
             exit 1

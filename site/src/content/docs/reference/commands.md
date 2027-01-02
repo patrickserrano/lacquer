@@ -40,6 +40,7 @@ ios_test_job_timeout_minutes = 90
 ios_test_step_timeout_minutes = 60
 ios_fail_on_own_source_warnings = true
 ios_own_source_warnings_allowlist = ".lacquer-warning-allowlist"
+ios_runner_label = "test-mac"
 
 [ios]
 package_resolved = "ci_scripts/Package.resolved"
@@ -51,6 +52,14 @@ greater than the effective job limit. Omitted values retain their defaults.
 Test selection and the timeouts of other jobs are unchanged. The rendered job
 limit is the configured value plus 60 minutes, the longest a heavy job waits for
 the host's heavy-job slot.
+
+`ci.ios_runner_label` gives the iOS CI test jobs (Lint, Build (Release), Test
+and Watch Tests) a runner label of their own in place of `dedicated`, so a
+second Mac can carry that label alone and share the testing. The release
+workflow's archive job stays on `dedicated` whatever this says, and the cleanup
+job runs one leg for each label. Omitted, every `runs-on` line renders as
+before. The label is added to the managed list in `.github/actionlint.yaml`.
+See the iOS profile README for what a second machine needs.
 
 `ci.ios_fail_on_own_source_warnings = true` opts the Build (Release) and Test
 jobs into failing when `xcodebuild` prints a Swift `warning:` for a file inside
