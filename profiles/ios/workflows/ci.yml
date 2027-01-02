@@ -3,8 +3,9 @@ name: iOS CI
 # was dispatched with a dispatch_id: this evaluates to '' then, and a run-name
 # that is empty or whitespace falls back to the event's default. The release
 # gate dispatches with one, and finds ITS run by this title rather than by
-# "the latest run" (see verify-ci-provenance in ios-release.yml).
-run-name: ${{ github.event.inputs.dispatch_id && format('iOS CI provenance {0}', github.event.inputs.dispatch_id) || '' }}
+# "the latest run" (see verify-ci-provenance in ios-release.yml). A nightly
+# run has no dispatch_id and is named for what it is.
+run-name: ${{ github.event.inputs.dispatch_id && format('iOS CI provenance {0}', github.event.inputs.dispatch_id) || (github.event.inputs.nightly == 'true' && 'iOS CI nightly' || '') }}
 
 on:
   workflow_dispatch:
@@ -14,6 +15,25 @@ on:
         required: false
         default: ''
         type: string
+      # The nightly run of the default branch. This workflow has no `schedule`
+      # trigger of its own: ios-nightly.yml holds the timer and dispatches
+      # this workflow with `nightly` set. The timer lives apart so that a
+      # retired project, which stops receiving every scheduled workflow, keeps
+      # this one and its pull-request checks.
+      #
+      # A merge whose tree differs from the tree its pull request tested no
+      # longer runs at once (the reuse step in `changes` says why). The
+      # nightly run is what tests such a commit: lint, the full tests and the
+      # Release build. It runs nothing when the commit's tests are already
+      # proven green (the same step says how it knows), so a night on an
+      # unchanged or fully tested branch costs no Mac time. Only a run
+      # dispatched with this input may skip that way; every other dispatch
+      # runs everything.
+      nightly:
+        description: 'Set by the nightly workflow; leave off'
+        required: false
+        default: false
+        type: boolean
   pull_request:
     # No path filter on purpose: the workflow must run on EVERY PR so the single
     # required check (CI OK) always reports. A path-filtered workflow that doesn't
@@ -58,7 +78,16 @@ concurrency:
   # protection rule or notification treats it as a problem — the commit sits
   # on main verified by nothing, and nothing is red to show for it. Cancel
   # only on pull_request; let a push to main run to completion.
-  group: ${{ github.workflow }}-${{ github.ref }}
+  #
+  # The nightly run has a group of its own. It is a dispatch on the default
+  # branch, so on `github.ref` it would share main's group, and GitHub keeps
+  # only ONE pending run per group: a merge during a long nightly run would
+  # wait behind it, a second merge would cancel the first one's pending run,
+  # and a pending nightly would be cancelled the same way. Two nightly runs
+  # still queue behind each other. Running beside a push run costs nothing:
+  # the host's heavy-job slot serialises the Mac work, and ios-nightly.yml
+  # does not start a nightly while a run of the same commit is still going.
+  group: ${{ github.workflow }}-${{ github.event.inputs.nightly == 'true' && 'nightly' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -107,34 +136,77 @@ jobs:
       reuse: ${{ steps.reuse.outputs.reuse }}
       reused_run: ${{ steps.reuse.outputs.reused_run }}
       reused_run_id: ${{ steps.reuse.outputs.reused_run_id }}
+      # What the reused run recorded: `full` (it built Release too) or `tests`.
+      reused_mode: ${{ steps.reuse.outputs.reused_mode }}
+      # `true` when the reuse step holds the Mac jobs back without reusing a
+      # run. `hold_kind` says why: `deferred` (a merge whose tree the PR did not
+      # test; the nightly run owes it) or `proven` (the nightly run found this
+      # commit's tests already green). `hold_run` names the run the decision
+      # rests on. Anything but exactly `true` runs the Mac jobs.
+      hold: ${{ steps.reuse.outputs.hold }}
+      hold_kind: ${{ steps.reuse.outputs.hold_kind }}
+      hold_run: ${{ steps.reuse.outputs.hold_run }}
+      # Whether this run needs the Release build (the filter step decides, on a
+      # pull request only). Anything but exactly `false` builds.
+      release_build: ${{ steps.filter.outputs.release_build }}
       tree: ${{ steps.reuse.outputs.tree }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      # ---- tree reuse (D4b) ----
+      # ---- what main needs after a merge, and at night ----
       #
-      # A push to main re-runs the full suite on a tree a pull request may have
-      # already tested in full. This step lets the push reuse that result, and
-      # ONLY when all three hold:
-      #   1. this merge commit's TREE equals the tree the PR run recorded,
-      #   2. that run was FULL (its record says mode "full"), and
-      #   3. it was green (the run and its CI OK job both concluded success).
-      # Then `reuse=true` skips every Mac job, and CI OK names the reused run.
+      # A push to main used to re-run the full suite unless its tree equalled a
+      # tree a pull request had already tested. This step still makes that
+      # call, and now has three verdicts instead of two:
       #
-      # The TREE, not the PR number or the head SHA: branch protection's
-      # `strict` is off on purpose (see the Test job), so a squash-merged tree is
-      # not guaranteed to equal the tree the PR tested. When main moved after the
-      # PR's last run the trees differ and main runs the full suite.
+      #   reuse   The merge commit's TREE equals the tree the PR's run recorded,
+      #           that run ran the whole test suite (its record says `full` or
+      #           `tests`) and it was green. Every Mac job skips and CI OK
+      #           names the reused run. As before.
+      #   defer   The same, except the trees differ: main moved after the PR's
+      #           last run. Every Mac job skips here too, and the record says
+      #           `deferred`. The nightly run below tests the combined branch
+      #           once, instead of one full run per merge.
+      #   full    Everything else: no pull request or more than one for the
+      #           commit, no run or more than one for its head, a run that is
+      #           not green or ran less than the whole suite, a record missing,
+      #           unreadable or disagreeing, any API error, a rate limit, a
+      #           timeout, a tool missing from the runner. As before.
       #
-      # Every other outcome runs FULL: not a push to main, no PR or more than one
-      # for the commit, no run or more than one for its head, a run not green, a
-      # record missing, unreadable or disagreeing, any API error, a rate limit,
-      # a timeout, a tool missing from the runner. The step cannot fail the job
-      # (continue-on-error, and it always exits 0); its failure mode is
-      # `reuse=false`, published by the EXIT trap whatever path the script took.
-      # Each call is bounded, and so is the step.
+      # A deferred or reused commit is NOT proven for a release by this run.
+      # The release gate (verify-ci-provenance in ios-release.yml) reads the
+      # record, refuses `deferred`, and accepts a reuse only when the reused
+      # run built Release too; otherwise it starts a full run of the exact
+      # commit and waits for it.
+      #
+      # On the nightly run (a dispatch with `nightly` set) the question is
+      # different: have this commit's tests already passed? `proven` when this
+      # workflow has, on this commit, either a green dispatched run (always a
+      # full run or an earlier nightly, see the step) or a green push run
+      # whose record says the whole test suite ran for this tree: `full`, or
+      # `reused` of a `full` or `tests` run. Then every Mac job skips. So the
+      # nightly runs for a deferred merge and for a commit with no green
+      # run behind it, and for nothing else. Anything it cannot read, a lookup
+      # that fails included, runs the full suite. A dispatch without `nightly`
+      # (the release gate's) is never held: it always runs everything.
+      #
+      # A tree whose tests passed and whose Release build was skipped on the
+      # pull request is NOT a reason for a nightly run. The Release build it
+      # is missing comes from the next pull request that needs the build, or
+      # from the release gate, which accepts nothing less than the tests AND
+      # the Release build of the exact commit. The nightly does not change
+      # what the gate accepts: `proven` is a mode the gate refuses.
+      #
+      # The TREE, not the PR number or the head SHA: a squash-merged tree
+      # equals the tree the PR tested only when the PR was up to date with the
+      # branch, which a repository's branch protection may or may not require.
+      #
+      # The step cannot fail the job (continue-on-error, and it always exits
+      # 0); its failure mode is `reuse=false` and `hold=false`, published by
+      # the EXIT trap whatever path the script took. Each call is bounded, and
+      # so is the step.
       #
       # Before the filter step on purpose: it reads no filter output, and the
       # steps after the filter are the drift audit's. It also publishes this
@@ -146,6 +218,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
+          NIGHTLY: ${{ github.event.inputs.nightly }}
           GIT_REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
           REPO: ${{ github.repository }}
@@ -158,6 +231,10 @@ jobs:
           reuse=false
           reused_run=""
           reused_run_id=""
+          reused_mode=""
+          hold=false
+          hold_kind=""
+          hold_run=""
           tree=$(git rev-parse "$SHA^{tree}" 2>/dev/null) || tree=""
           # shellcheck disable=SC2329  # invoked by the EXIT trap on the next line
           publish() {
@@ -166,6 +243,10 @@ jobs:
               echo "reuse=$reuse"
               echo "reused_run=$reused_run"
               echo "reused_run_id=$reused_run_id"
+              echo "reused_mode=$reused_mode"
+              echo "hold=$hold"
+              echo "hold_kind=$hold_kind"
+              echo "hold_run=$hold_run"
             } >> "$GITHUB_OUTPUT"
           }
           trap publish EXIT
@@ -175,10 +256,20 @@ jobs:
             exit 0
           }
 
-          [ "$EVENT_NAME" = push ] && [ "$GIT_REF" = refs/heads/main ] || exit 0
+          # A nightly run is a dispatch that says so. No other dispatch is
+          # one: the release gate's must run everything, whatever is on record.
+          kind="$EVENT_NAME"
+          if [ "$EVENT_NAME" = workflow_dispatch ] && [ "${NIGHTLY:-}" = true ]; then
+            kind=nightly
+          fi
+          case "$kind" in
+            nightly) ;;
+            push) [ "$GIT_REF" = refs/heads/main ] || exit 0 ;;
+            *) exit 0 ;;
+          esac
           [ -n "$tree" ] || full "could not read the tree of $SHA"
           for tool in curl jq unzip perl; do
-            command -v "$tool" >/dev/null 2>&1 || full "$tool is not installed on this runner, so no PR run was looked up"
+            command -v "$tool" >/dev/null 2>&1 || full "$tool is not installed on this runner, so no earlier run was looked up"
           done
 
           bound="${REUSE_API_TIMEOUT:-20}"
@@ -217,6 +308,79 @@ jobs:
             esac
             return 1
           }
+          # record_of <run id>: download the run's one unexpired record to
+          # $work/record.json. Returns non-zero, with `why` set, otherwise.
+          record_of() {
+            local ids
+            api "/repos/$REPO/actions/runs/$1/artifacts?name=test-selection&per_page=100" "$work/artifacts.json" || return 1
+            ids=$(jq -c '[.artifacts[] | select(.name == "test-selection" and (.expired | not)) | .id]' "$work/artifacts.json" 2>/dev/null) \
+              || { why="the artifact list for run $1 is not JSON"; return 1; }
+            [ "$(jq 'length' <<< "$ids")" = 1 ] || { why="run $1 has $(jq 'length' <<< "$ids") test-selection records, not exactly one"; return 1; }
+            api "/repos/$REPO/actions/artifacts/$(jq -r '.[0]' <<< "$ids")/zip" "$work/record.zip" || return 1
+            unzip -p "$work/record.zip" test-selection.json > "$work/record.json" 2>/dev/null \
+              || { why="run $1's record archive holds no test-selection.json"; return 1; }
+            jq -e 'type == "object"' "$work/record.json" > /dev/null 2>&1 || { why="run $1's record is not JSON"; return 1; }
+          }
+          rec() { jq -r "$1" "$work/record.json" 2>/dev/null; }
+
+          if [ "$kind" = nightly ]; then
+            # The nightly question: have this exact commit's tests already
+            # passed? Only this workflow's own green runs on this commit are
+            # asked, and never a pull request's run directly: a pull request
+            # counts only through the push run that reused it for this tree.
+            api "/repos/$REPO/actions/workflows/ios-ci.yml/runs?head_sha=$SHA&status=success&per_page=100" "$work/runs.json" || full "$why"
+            runs=$(jq -c --arg h "$SHA" '[.workflow_runs[] | select(.head_sha == $h and .event != "pull_request" and .status == "completed" and .conclusion == "success") | {id, html_url, event}] | .[:10]' "$work/runs.json" 2>/dev/null) \
+              || full "the run list for $SHA is not JSON"
+            n=$(jq 'length' <<< "$runs")
+            i=0
+            while [ "$i" -lt "$n" ]; do
+              run_id=$(jq -r ".[$i].id" <<< "$runs")
+              run_url=$(jq -r ".[$i].html_url // \"\"" <<< "$runs")
+              run_event=$(jq -r ".[$i].event // \"\"" <<< "$runs")
+              i=$(( i + 1 ))
+              case "$run_id" in ''|*[!0-9]*) continue ;; esac
+              case "$run_url" in https://*/actions/runs/"$run_id") ;; *) continue ;; esac
+              # A green dispatched run of this commit is proof by itself. A
+              # dispatch that is not the nightly is never held or reused, so it
+              # ran everything; a green nightly either ran everything or was
+              # itself held on proof found here. This is also the proof that
+              # lasts: a record is an artifact and expires (in two days, where
+              # a repository caps retention there), and without this a quiet
+              # repository would test the same commit again every time one
+              # did. The first green nightly of a commit settles it, for as
+              # long as the branch does not move.
+              if [ "$run_event" = workflow_dispatch ]; then
+                hold=true
+                hold_kind=proven
+                hold_run="$run_url"
+                echo "Nothing to do tonight: $run_url, a dispatched run of this workflow, is green on $SHA (tree $tree)."
+                exit 0
+              fi
+              # A push run may have run everything, reused a pull request's
+              # run or deferred; only its record says which. Deferred is the
+              # one the nightly exists for.
+              if ! record_of "$run_id"; then
+                echo "Run $run_id does not prove $SHA: $why"
+                continue
+              fi
+              rec_tree=$(rec '.tree // ""')
+              rec_mode=$(rec '.mode // ""')
+              rec_reused_mode=$(rec '.reused_mode // ""')
+              tested=no
+              case "$rec_mode:$rec_reused_mode" in
+                full:*|reused:full|reused:tests) tested=yes ;;
+              esac
+              if [ "$rec_tree" = "$tree" ] && [ "$tested" = yes ]; then
+                hold=true
+                hold_kind=proven
+                hold_run="$run_url"
+                echo "Nothing to do tonight: $run_url shows the whole test suite already passed for $SHA (tree $tree)."
+                exit 0
+              fi
+              echo "Run $run_id does not prove $SHA: its record says mode '${rec_mode}' (reused mode '${rec_reused_mode:-none}') for tree ${rec_tree:-none}."
+            done
+            full "no green run of this workflow has tested $SHA (tree $tree)"
+          fi
 
           api "/repos/$REPO/commits/$SHA/pulls" "$work/pulls.json" || full "$why"
           n=$(jq 'if type == "array" then length else error("not a list") end' "$work/pulls.json" 2>/dev/null) \
@@ -243,30 +407,41 @@ jobs:
             || full "the job list for run $run_id is not JSON"
           [ "$ok" = success ] || full "run $run_id's CI OK is $ok, not success"
 
-          api "/repos/$REPO/actions/runs/$run_id/artifacts?name=test-selection&per_page=100" "$work/artifacts.json" || full "$why"
-          ids=$(jq -c '[.artifacts[] | select(.name == "test-selection" and (.expired | not)) | .id]' "$work/artifacts.json" 2>/dev/null) \
-            || full "the artifact list for run $run_id is not JSON"
-          [ "$(jq 'length' <<< "$ids")" = 1 ] || full "run $run_id has $(jq 'length' <<< "$ids") test-selection records, not exactly one"
-          api "/repos/$REPO/actions/artifacts/$(jq -r '.[0]' <<< "$ids")/zip" "$work/record.zip" || full "$why"
-          unzip -p "$work/record.zip" test-selection.json > "$work/record.json" 2>/dev/null || full "run $run_id's record archive holds no test-selection.json"
-          rec() { jq -r "$1" "$work/record.json" 2>/dev/null; }
-          rec_tree=$(rec '.tree // ""') || full "run $run_id's record is not JSON"
+          record_of "$run_id" || full "$why"
+          rec_tree=$(rec '.tree // ""')
           rec_mode=$(rec '.mode // ""')
           rec_pr=$(rec '.pr // ""')
           rec_head=$(rec '.head // ""')
           [ "$rec_pr" = "$pr" ] || full "run $run_id's record is for PR ${rec_pr:-none}, not #$pr"
           [ "$rec_head" = "$pr_head" ] || full "run $run_id's record is for head ${rec_head:-none}, not $pr_head"
-          [ "$rec_mode" = full ] || full "run $run_id ran mode '${rec_mode}', and only a FULL run is reused"
-          [ "$rec_tree" = "$tree" ] || full "run $run_id tested tree ${rec_tree:-none}, but this merge is tree $tree (main moved after the PR's last run)"
+          # `full` ran the tests and the Release build; `tests` ran the tests and
+          # skipped the Release build (the filter step says when). Both ran the
+          # whole test suite, which is what this step answers for. Whether the
+          # Release build ran travels on as `reused_mode`, for the release gate.
+          case "$rec_mode" in
+            full|tests) ;;
+            *) full "run $run_id ran mode '${rec_mode}', and only a run of the whole test suite is reused" ;;
+          esac
+          [ -n "$rec_tree" ] || full "run $run_id's record names no tree"
           case "$run_url" in
             https://*/actions/runs/"$run_id") ;;
             *) full "run $run_id has an unexpected URL '$run_url'" ;;
           esac
 
+          if [ "$rec_tree" != "$tree" ]; then
+            hold=true
+            hold_kind=deferred
+            hold_run="$run_url"
+            echo "Deferred to the nightly run: PR #$pr's green run $run_url tested tree $rec_tree, but this merge is tree $tree (main moved after the PR's last run)."
+            echo "::notice title=Deferred to the nightly run::PR #$pr's run tested tree $rec_tree; this merge is tree $tree. The nightly run tests the combined branch, and a release of this commit starts its own full run."
+            exit 0
+          fi
+
           reuse=true
           reused_run="$run_url"
           reused_run_id="$run_id"
-          echo "Reusing $run_url: PR #$pr's FULL, green run tested tree $tree, this exact tree."
+          reused_mode="$rec_mode"
+          echo "Reusing $run_url: PR #$pr's green '$rec_mode' run tested tree $tree, this exact tree."
 
       - id: filter
         name: Check for code / view changes
@@ -296,6 +471,9 @@ jobs:
             {
               echo "code=true"
               echo "lacquer=true"
+              # A push, a dispatch and the nightly run always build Release
+              # when they run at all: only a pull request may skip it.
+              echo "release_build=true"
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -353,6 +531,118 @@ jobs:
             echo "lacquer=true" >> "$GITHUB_OUTPUT"
           else
             echo "lacquer=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          # ---- does this pull request need the Release build? ----
+          #
+          # Build (Release) exists for what only a Release configuration, or
+          # only a device build, can reject: it is the one job on a pull request
+          # that builds for a device, where Test builds for the simulator. It
+          # ran on every pull request that touched code; it now runs on a pull
+          # request only when the change can reach it.
+          #
+          # Written as an EXCLUSION, like `code` above and for the same reason:
+          # a filter that lists the paths that need the build goes quiet on
+          # every layout its author did not picture (one project's view filter
+          # matched `Views/` while its views lived under `Features/`, and its
+          # Release build skipped for months). So the build is SKIPPED only when
+          # every changed file is one of:
+          #   - a doc (the `code` deny-list above);
+          #   - a string catalog or an asset-catalog file, which compile the
+          #     same in every configuration;
+          #   - a `.swift` file, not a package manifest (`Package.swift` or a
+          #     versioned `Package@swift-6.0.swift`), whose changed lines all
+          #     sit outside every conditional block that a configuration or a
+          #     destination can switch: any `#if` whose condition names
+          #     something other than `os`, `canImport` or a compiler test.
+          #     `#if DEBUG`, `#if !DEBUG` and a custom flag count, and so do
+          #     `targetEnvironment(simulator)` and `arch(...)`, because the
+          #     simulator build never compiles their other branch. All
+          #     branches of such a block count, `#else` included.
+          # Everything else builds: project, package, build-setting, workflow
+          # and script files, a file type this list does not know, and any
+          # doubt while reading the diff (a file that cannot be read, an
+          # unbalanced `#if`, a file name with a newline in it).
+          #
+          # What this still lets through, on purpose: a Swift change outside
+          # every such block that only Release rejects, such as a call to a
+          # helper that exists only under `#if DEBUG`. It can reach the default
+          # branch and cannot ship: the release gate builds Release on the
+          # exact commit. Before that, the next pull request that needs the
+          # build finds it.
+          # shellcheck disable=SC2016  # the single-quoted text is an awk program
+          conditional_lines='
+            function switchable(cond,   c) {
+              c = cond
+              sub(/\/\/.*$/, "", c)
+              gsub(/(os|canImport|swift|compiler|hasFeature|hasAttribute|_runtime)[ \t]*\([^()]*\)/, "", c)
+              gsub(/[ \t!&|()]/, "", c)
+              return c != ""
+            }
+            BEGIN {
+              n = split(ranges, r, " ")
+              for (i = 1; i <= n; i++) { split(r[i], ab, "-"); lo[i] = ab[1] + 0; hi[i] = ab[2] + 0 }
+              depth = 0; bad = 0; nb = 0
+            }
+            /^[ \t]*#[ \t]*(if|elseif|else|endif)([^A-Za-z0-9_]|$)/ {
+              kw = $0
+              sub(/^[ \t]*#[ \t]*/, "", kw)
+              if (kw ~ /^if/) { depth++; start[depth] = NR; flag[depth] = switchable(substr(kw, 3)) }
+              else if (kw ~ /^elseif/) { if (depth < 1) bad = 1; else if (switchable(substr(kw, 7))) flag[depth] = 1 }
+              else if (kw ~ /^else/) { if (depth < 1) bad = 1 }
+              else if (depth < 1) bad = 1
+              else { if (flag[depth]) { nb++; bs[nb] = start[depth]; be[nb] = NR } depth-- }
+            }
+            END {
+              if (bad || depth != 0) { print "doubt"; exit }
+              for (i = 1; i <= n; i++) for (b = 1; b <= nb; b++) if (lo[i] <= be[b] && hi[i] >= bs[b]) { print "inside"; exit }
+              print "outside"
+            }'
+          # side_touches <commit> <file> <ranges>: prints `outside` only when no
+          # changed line of that side of the diff sits in a switchable block.
+          side_touches() {
+            [ -n "$3" ] || { echo outside; return 0; }
+            git cat-file -e "$1:$2" 2>/dev/null || { echo doubt; return 0; }
+            git show "$1:$2" 2>/dev/null | awk -v ranges="$3" "$conditional_lines" 2>/dev/null || echo doubt
+          }
+          # release_reason: prints why the Release build is needed and returns 1,
+          # or returns 0 when every changed file is on the list above.
+          release_reason() {
+            local mb files count f hunks old new verdict
+            mb=$(git merge-base "$base" "$head" 2>/dev/null) || { echo "the merge base of this pull request could not be read"; return 1; }
+            files=$(git -c core.quotePath=false diff --no-renames --name-only "$mb" "$head" 2>/dev/null) || { echo "the changed files could not be listed"; return 1; }
+            [ -n "$files" ] || { echo "the diff lists no file"; return 1; }
+            count=0
+            while IFS= read -r f; do
+              case "$f" in
+                *.md|docs/*|LICENSE|.gitignore) continue ;;
+                *.xcstrings|*.strings|*.stringsdict|*.xcassets/*) continue ;;
+                Package.swift|*/Package.swift|Package@*.swift|*/Package@*.swift) echo "$f is a package manifest"; return 1 ;;
+                *.swift) ;;
+                *) echo "$f is not a Swift source, a doc, or a string or asset catalog"; return 1 ;;
+              esac
+              count=$(( count + 1 ))
+              [ "$count" -le 400 ] || { echo "more than 400 Swift files changed"; return 1; }
+              hunks=$(git diff --no-renames -U0 "$mb" "$head" -- "$f" 2>/dev/null | grep '^@@ ') || { echo "the changed lines of $f could not be read"; return 1; }
+              old=$(sed -nE 's/^@@ -([0-9]+)(,([0-9]+))? \+.*/\1 \3/p' <<< "$hunks" | awk '{ c = ($2 == "") ? 1 : $2; if (c > 0) printf "%d-%d ", $1, $1 + c - 1 }')
+              new=$(sed -nE 's/^@@ -[0-9]+(,[0-9]+)? \+([0-9]+)(,([0-9]+))? @@.*/\2 \4/p' <<< "$hunks" | awk '{ c = ($2 == "") ? 1 : $2; if (c > 0) printf "%d-%d ", $1, $1 + c - 1 }')
+              [ -n "$old$new" ] || { echo "the changed lines of $f could not be read"; return 1; }
+              for verdict in "$(side_touches "$mb" "$f" "$old")" "$(side_touches "$head" "$f" "$new")"; do
+                case "$verdict" in
+                  outside) ;;
+                  inside) echo "$f changes code inside a conditional block a build configuration can switch (#if DEBUG or another flag)"; return 1 ;;
+                  *) echo "the conditional blocks of $f could not be read"; return 1 ;;
+                esac
+              done
+            done <<< "$files"
+            return 0
+          }
+          if reason=$(release_reason); then
+            echo "release_build=false" >> "$GITHUB_OUTPUT"
+            echo "Build (Release) is skipped on this pull request: every changed file is a doc, a string or asset catalog, or Swift outside every block a configuration or destination can switch. The release gate builds Release on the exact commit before anything ships."
+          else
+            echo "release_build=true" >> "$GITHUB_OUTPUT"
+            echo "Build (Release) runs on this pull request: ${reason:-the check did not finish}."
           fi
 
       # ---- lacquer drift ----
@@ -630,7 +920,10 @@ jobs:
     # `reuse != 'true'`: on a push to main whose exact tree a PR run already
     # tested in full and green, every Mac job skips (the reuse step in
     # `changes`; CI OK then names the reused run). Every Mac job carries it.
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.code == 'true' && needs.changes.outputs.reuse != 'true'
+    # `hold != 'true'`: the same step holds every Mac job back on a merge whose
+    # tree the PR did not test (deferred to the nightly run) and on a night
+    # when this commit is already proven in full. Every Mac job carries it too.
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.code == 'true' && needs.changes.outputs.reuse != 'true' && needs.changes.outputs.hold != 'true'
     steps:
       # FIRST, before any xcodebuild. A toolchain change on a shared self-hosted
       # host arrives with no PR and no warning, and its first symptom is a red
@@ -1173,41 +1466,27 @@ jobs:
     name: Build (Release){{IOS_CI_PRODUCT_SUFFIX}}
     runs-on: [self-hosted, macOS, ARM64, dedicated]
     needs: [lint, changes]
-    # Runs on every main push and on every pull request that touches code.
+    # Runs on every push and dispatch that runs at all, and on a pull request
+    # whenever `release_build` is not `false`.
     #
-    # It used to additionally require a path filter on PRs that matched only
-    # SwiftUI view directories, on the theory that the bug Release uniquely
-    # catches -- a DEBUG-only-in-Release leak, e.g. an un-gated #Preview using a
-    # #if DEBUG-only helper -- is view-shaped. That is right about THAT bug and
-    # wrong about the gate, because it assumes we can predict which changes can
-    # break a Release build.
+    # The filter step in `changes` decides that, and it is an EXCLUSION: the
+    # build is skipped only when every changed file is a doc, a string or asset
+    # catalog, or Swift outside every block a configuration or destination can
+    # switch, and it builds for anything else or on any doubt. An earlier
+    # filter listed the paths that NEEDED the build (SwiftUI view directories)
+    # and was removed for skipping the one build that mattered: six pull
+    # requests setting SWIFT_TREAT_WARNINGS_AS_ERRORS at the project level
+    # reported this job as `skipping` on five. A project file is not on the
+    # list above, so that change builds.
     #
-    # Measured: six pull requests setting SWIFT_TREAT_WARNINGS_AS_ERRORS at the
-    # project level reported `Build (Release)` as `skipping` on five of them.
-    # That setting changes which diagnostics are fatal in EVERY target and
-    # touches no view file, and Release is precisely where `#if DEBUG` code is
-    # excluded and a different set of warnings appears. The one build that would
-    # have tested the change was the one the filter skipped.
-    #
-    # It compounds with branch protection: a skipped required check and a passing
-    # one are indistinguishable to GitHub, so an absent Release build and a green
-    # one look identical on the pull request. That is the same defect class as a
-    # `-only-testing:` whitelist matching nothing, which this profile already
-    # guards against -- the principle was established here and simply had not
-    # been applied to this gate.
-    #
-    # The cost is one Release build on pull requests that touch code but not
-    # views. On a dedicated Mac runner that is real, and it is still the cheaper
-    # side: without it, agents build Release locally on that same machine to get
-    # the signal CI is not producing -- the same minutes with none of the
-    # visibility. See the SwiftLint comment near the custom rules for the fast
-    # local guard.
+    # What the filter lets through reaches the default branch and cannot ship:
+    # the release gate needs a Release build of the exact commit.
     # SECURITY: same-repo guard — fork-PR code must not build on the self-hosted runner.
     # `needs.changes.outputs.xcodeproj`: a pre-code component (no {{XCODEPROJ}}
     # committed and no project.yml to regenerate it) has nothing to build yet —
     # see the `changes` job's `xcodeproj` output for the full reasoning.
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.code == 'true' && needs.changes.outputs.xcodeproj == 'true' && needs.changes.outputs.reuse != 'true'
-    timeout-minutes: 25
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.code == 'true' && needs.changes.outputs.xcodeproj == 'true' && needs.changes.outputs.reuse != 'true' && needs.changes.outputs.hold != 'true' && needs.changes.outputs.release_build != 'false'
+    timeout-minutes: 85
     env:
       # Homebrew is shared by every runner user on this Mac, and cleanup after an
       # install fails on files another user owns (Permission denied @ apply2files),
@@ -1215,6 +1494,17 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'{{IOS_CI_BUILD_STRATEGY}}
     steps:
+      # One heavy job per Mac at a time, across every repository and runner on
+      # it: a concurrency group ends at the repository, so this is a lock on the
+      # host. A waiting job is not cancelled; it starts when the slot is free.
+      # internal/tokens/heavy_slot.go says how the slot is held and what frees
+      # it when a job dies. The job's timeout-minutes carries the wait.
+      - name: Wait for this host's heavy-job slot
+        timeout-minutes: 65
+        env:
+          SLOT_HOLD_MINUTES: 25
+        run: |
+{{IOS_HEAVY_SLOT_SCRIPT}}
       # FIRST, before any xcodebuild. A toolchain change on a shared self-hosted
       # host arrives with no PR and no warning, and its first symptom is a red
       # `main` on an unrelated merge. This turns that into a named failure.
@@ -1550,6 +1840,10 @@ jobs:
         run: brew list xcbeautify >/dev/null 2>&1 || brew install xcbeautify
 
       - name: Build Release
+        # The job's own limit carries an hour for the slot wait, so it no
+        # longer stops a build that hangs. This does, at the limit the whole
+        # job had before the slot existed.
+        timeout-minutes: 25
         run: |
           set -o pipefail
           # A FORMATTER can print nothing for project-level failures
@@ -1572,41 +1866,33 @@ jobs:
             exit 1
           }{{IOS_CI_BUNDLE_SECRETS_BUILD}}{{IOS_CI_OWN_SOURCE_WARNINGS_BUILD}}
 
+      # Last, and always: the slot's holder also lets go by itself when this
+      # job's runner process ends or its time limit passes.
+      - name: Free this host's heavy-job slot
+        if: always()
+        run: rm -f "$RUNNER_TEMP/heavy-slot/held"
+
   test:
     name: Test{{IOS_CI_PRODUCT_SUFFIX}}
     runs-on: [self-hosted, macOS, ARM64, dedicated]
     needs: [lint, changes]
-    # Runs on push-to-main as well as on PRs, and skips only docs-only changes.
-    #
-    # It used to skip pushes entirely, on the reasoning that a squash-merged tree
-    # equals the tree already tested — with the caveat, written right here, that
-    # this is "airtight only when PRs are up-to-date with main before the
-    # squash-merge". That caveat was branch protection's `strict` setting doing
-    # load-bearing work from the other side of the fence.
-    #
-    # `strict` turned out to cost far more than it protected. It invalidates
-    # every other open PR on every merge, so on a fleet sharing ONE self-hosted
-    # Mac each PR re-queues a full run per merge that lands ahead of it: measured
-    # at NINE runs for a single sync PR in one afternoon, none of which merged.
-    #
-    # Testing the merged tree once is strictly cheaper than re-testing every open
-    # PR against every merge, and it closes the hole rather than relying on a
-    # setting in a different system to keep it shut. Build (Release) remains the
-    # compile backstop; this makes tests one too.
-    #
-    # The one exception is the merged tree being byte-identical to a tree a PR
-    # run already tested in FULL and green: then the push reuses that result
-    # (the reuse step in `changes`). A different tree, which is what a merge
-    # after main moved produces, still runs here.
+    # Runs on every pull request that touches code, and on a push or dispatch
+    # unless the reuse step in `changes` holds it back: a merge whose tree a
+    # pull-request run already tested is reused, and a merge whose tree differs
+    # (the branch moved after the pull request's last run) is deferred to the
+    # nightly run. Testing the combined branch once a night is cheaper than
+    # one full run per merge, and much cheaper than branch protection's
+    # `strict`, which re-queues every open pull request on every merge
+    # (measured: nine runs for one pull request in an afternoon, none merged).
     #
     # SECURITY: same-repo guard — fork-PR code must not build/test on the self-hosted runner.
     # `needs.changes.outputs.xcodeproj`: a pre-code component (no {{XCODEPROJ}}
     # committed and no project.yml to regenerate it) has nothing to test yet —
     # see the `changes` job's `xcodeproj` output for the full reasoning.
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.code == 'true' && needs.changes.outputs.xcodeproj == 'true' && needs.changes.outputs.reuse != 'true'
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.code == 'true' && needs.changes.outputs.xcodeproj == 'true' && needs.changes.outputs.reuse != 'true' && needs.changes.outputs.hold != 'true'
     # Per-step fail-fast timeouts below catch silent hangs; this is the generous
     # backstop with headroom for a cold, cache-cold build.
-    timeout-minutes: {{IOS_CI_TEST_JOB_TIMEOUT}}
+    timeout-minutes: {{IOS_CI_TEST_JOB_TIMEOUT_WITH_SLOT}}
     env:
       # Homebrew is shared by every runner user on this Mac, and cleanup after an
       # install fails on files another user owns (Permission denied @ apply2files),
@@ -1614,6 +1900,17 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'{{IOS_CI_TEST_STRATEGY}}
     steps:
+      # One heavy job per Mac at a time, across every repository and runner on
+      # it: a concurrency group ends at the repository, so this is a lock on the
+      # host. A waiting job is not cancelled; it starts when the slot is free.
+      # internal/tokens/heavy_slot.go says how the slot is held and what frees
+      # it when a job dies. The job's timeout-minutes carries the wait.
+      - name: Wait for this host's heavy-job slot
+        timeout-minutes: 65
+        env:
+          SLOT_HOLD_MINUTES: {{IOS_CI_TEST_JOB_TIMEOUT}}
+        run: |
+{{IOS_HEAVY_SLOT_SCRIPT}}
       # FIRST, before any xcodebuild. A toolchain change on a shared self-hosted
       # host arrives with no PR and no warning, and its first symptom is a red
       # `main` on an unrelated merge. This turns that into a named failure.
@@ -2292,6 +2589,36 @@ jobs:
             echo "test_result=passed" >> "$GITHUB_OUTPUT"
           fi{{IOS_CI_VERIFY_SELECTORS}}{{IOS_CI_BUNDLE_SECRETS_TEST}}{{IOS_CI_OWN_SOURCE_WARNINGS_TEST}}
 
+      # A green test run must not hide a crashed test host.
+      #
+      # xcodebuild relaunches a test host that exits unexpectedly and goes on
+      # with the tests that are left. A crash that belongs to no one test (a
+      # trap on a background queue after the test that caused it returned, a
+      # crash between two tests) fails none of them: every test passes,
+      # xcodebuild exits 0, and the job was green with a crash report on the
+      # runner. The one trace is a line in xcodebuild's raw output, which the
+      # log formatter drops, so it is read from the tee'd raw log.
+      #
+      # It runs whether the tests passed or failed, so a red run whose failures
+      # follow from a crash says so too. It does not run when the tests never
+      # started: that is another step's failure to report.
+      - name: Fail on a crashed test host
+        if: ${{ !cancelled() && (steps.tests.conclusion == 'success' || steps.tests.conclusion == 'failure') }}
+        env:
+          RAW_LOG: xcodebuild.log
+        run: |
+          if [ ! -f "$RAW_LOG" ]; then
+            echo "::error::$RAW_LOG is missing although the tests ran, so a crashed test host cannot be ruled out."
+            exit 1
+          fi
+          restarts=$(grep -c 'Restarting after unexpected exit, crash, or test timeout' "$RAW_LOG" || true)
+          if [ "${restarts:-0}" -gt 0 ]; then
+            echo "::error title=Test host crashed::xcodebuild relaunched the test host $restarts time(s) in this run ('Restarting after unexpected exit, crash, or test timeout' in $RAW_LOG). A crash that belongs to no single test fails none of them, so every test can pass. The crash report (.ips) is in ~/Library/Logs/DiagnosticReports on the runner; the lines before each restart follow."
+            grep -a -n -B 25 'Restarting after unexpected exit, crash, or test timeout' "$RAW_LOG" | tail -120
+            exit 1
+          fi
+          echo "The test host was never relaunched ($RAW_LOG)."
+
       - name: Collect Simulator Diagnostics
         if: failure()
         run: |
@@ -2550,7 +2877,13 @@ jobs:
             echo "Deleting this run's simulator: $id"
             xcrun simctl shutdown "$id" 2>/dev/null || true
             xcrun simctl delete "$id" 2>/dev/null || true
-          done{{IOS_CI_WATCH_TEST_JOB}}
+          done
+
+      # Last, and always: the slot's holder also lets go by itself when this
+      # job's runner process ends or its time limit passes.
+      - name: Free this host's heavy-job slot
+        if: always()
+        run: rm -f "$RUNNER_TEMP/heavy-slot/held"{{IOS_CI_WATCH_TEST_JOB}}
 
   ci-ok:
     name: CI OK
@@ -2590,9 +2923,14 @@ jobs:
         env:
           # Through the environment: reused_run is a URL read off the API.
           EVENT_NAME: ${{ github.event_name }}
+          # `true` only on the run the nightly workflow dispatched.
+          NIGHTLY: ${{ github.event.inputs.nightly }}
           REUSE: ${{ needs.changes.outputs.reuse }}
           REUSED_RUN: ${{ needs.changes.outputs.reused_run }}
           TREE: ${{ needs.changes.outputs.tree }}
+          HOLD: ${{ needs.changes.outputs.hold }}
+          HOLD_KIND: ${{ needs.changes.outputs.hold_kind }}
+          HOLD_RUN: ${{ needs.changes.outputs.hold_run }}
         run: |
           echo "changes=${{ needs.changes.result }} lint=${{ needs.lint.result }} build-release=${{ needs.build-release.result }} test=${{ needs.test.result }}{{IOS_CI_WATCH_ECHO}}"
           for r in \
@@ -2637,19 +2975,64 @@ jobs:
             false|"") ;;
             *) echo "::error::The reuse step reported '$REUSE', which is neither true nor false."; exit 1 ;;
           esac
+          # A hold skips every Mac job exactly as a reuse does, so it has to
+          # prove itself the same way: only the kind its event allows (a merge
+          # is `deferred` to the nightly run; the nightly run, a dispatch with
+          # `nightly` set, finds a commit already `proven`; no other dispatch
+          # may be held), never together with a reuse, and only naming the
+          # run the decision rests on. Anything else means nothing was tested
+          # for a reason nobody planned, and fails.
+          case "${HOLD:-}" in
+            true)
+              case "${EVENT_NAME:-}:${NIGHTLY:-}:${HOLD_KIND:-}" in
+                push::deferred|workflow_dispatch:true:proven) ;;
+                *)
+                  echo "::error::The Mac jobs were held back as '${HOLD_KIND:-nothing}' on a ${EVENT_NAME:-unknown} run (nightly=${NIGHTLY:-false}), which no rule allows. Nothing was tested."
+                  exit 1 ;;
+              esac
+              if [ -z "${HOLD_RUN:-}" ] || [ "${REUSE:-}" = true ]; then
+                echo "::error::The Mac jobs were held back as '$HOLD_KIND', but the hold names no run, or a reuse was reported with it (hold_run=${HOLD_RUN:-none}, reuse=${REUSE:-none}). Nothing was tested."
+                exit 1
+              fi
+              if [ "$HOLD_KIND" = deferred ]; then
+                echo "Deferred to the nightly run: this merge is tree ${TREE:-unknown}, not the tree $HOLD_RUN tested. Nothing ran here; a release of this commit starts its own full run." | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+              else
+                echo "Nothing to run tonight: $HOLD_RUN shows this commit's tests already passed (tree ${TREE:-unknown}). A release of it still needs a full run of its own unless one exists." | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+              fi
+              ;;
+            false|"") ;;
+            *) echo "::error::The reuse step reported hold '$HOLD', which is neither true nor false."; exit 1 ;;
+          esac
           echo "All required jobs passed or were skipped."
 
       # ---- the run record ----
       #
-      # What this run tested, for the two readers that must not take a green
+      # What this run tested, for the three readers that must not take a green
       # CI OK at its word: a later push to main deciding whether this result can
-      # be reused, and the release gate deciding whether this commit was tested
-      # in FULL. `mode` is `full` only when the test job was expected to run
-      # here (code changed, a project exists, and the run is not a fork PR's,
-      # which the same-repo guard keeps off the Mac); otherwise `none`, because
-      # a docs-only or fork PR's CI OK is green with no test run behind it. A
-      # push that reused a PR run records `reused` and names that run, so a
-      # reader that checks only for `full` refuses it rather than trusting it.
+      # be reused, the nightly run deciding whether the commit's tests are
+      # proven, and the release gate deciding whether this commit was tested in
+      # FULL. `mode` is one of:
+      #   full      the tests and the Release build both ran here and passed
+      #             (code changed, a project exists, and the run is not a fork
+      #             PR's, which the same-repo guard keeps off the Mac);
+      #   tests     the same, on a pull request whose Release build was skipped
+      #             (`release_build` was `false`). Enough for a push to reuse,
+      #             never enough for a release;
+      #   failed    the tests and the build were expected here, and a job did
+      #             not pass in this attempt. A record vouches for a result, so
+      #             a red attempt's record must not say `full`: a run keeps one
+      #             record per attempt, and a later attempt may be green for
+      #             another reason;
+      #   reused    a push that reused a PR run: it names that run and copies
+      #             the run's own mode into `reused_mode`;
+      #   deferred  a merge whose tree its pull request did not test. Nothing
+      #             ran; the nightly run owes this commit a full run;
+      #   proven    a nightly run that found the commit's tests already green
+      #             and ran nothing. It names the run that says so;
+      #   none      a docs-only or fork PR, whose CI OK is green with no test
+      #             run behind it.
+      # A reader that checks only for `full` refuses every other mode rather
+      # than trusting it.
       #
       # Written here rather than in `changes` because this job knows how the
       # run went, and in every run (always()) because a red run is a record too.
@@ -2669,6 +3052,15 @@ jobs:
           REUSE: ${{ needs.changes.outputs.reuse }}
           REUSED_RUN: ${{ needs.changes.outputs.reused_run }}
           REUSED_RUN_ID: ${{ needs.changes.outputs.reused_run_id }}
+          REUSED_MODE: ${{ needs.changes.outputs.reused_mode }}
+          RELEASE_BUILD: ${{ needs.changes.outputs.release_build }}
+          HOLD: ${{ needs.changes.outputs.hold }}
+          HOLD_KIND: ${{ needs.changes.outputs.hold_kind }}
+          HOLD_RUN: ${{ needs.changes.outputs.hold_run }}
+          # Every needed job's result in this attempt, and the one job a pull
+          # request may skip.
+          NEEDS_RESULTS: ${{ join(needs.*.result, ' ') }}
+          BUILD_RESULT: ${{ needs.build-release.result }}
         run: |
           set -euo pipefail
           # Plain printf rather than jq, which this runner is not guaranteed to
@@ -2677,14 +3069,43 @@ jobs:
           clean() { printf '%s' "${1:-}" | tr -cd "$2"; }
           mode=none
           if [ "${SAME_REPO:-}" = true ] && [ "${CODE:-}" = true ] && [ "${XCODEPROJ:-}" = true ]; then
-            mode=full
+            # What passed, not what was expected. `full` needs every needed job
+            # to have succeeded: the path filter, Lint, Test, Build (Release)
+            # and Watch Tests where declared. `tests` allows exactly one skip,
+            # and it must be the Release build's. Fewer than four results means
+            # the list itself was not read, which is not a pass either.
+            total=0
+            passed=0
+            skipped=0
+            for r in ${NEEDS_RESULTS:-}; do
+              total=$(( total + 1 ))
+              case "$r" in
+                success) passed=$(( passed + 1 )) ;;
+                skipped) skipped=$(( skipped + 1 )) ;;
+              esac
+            done
+            mode=failed
+            if [ "$total" -ge 4 ] && [ "$passed" = "$total" ]; then
+              mode=full
+            elif [ "$total" -ge 4 ] && [ "$skipped" = 1 ] && [ $(( passed + 1 )) = "$total" ] \
+              && [ "${BUILD_RESULT:-}" = skipped ] && [ "${RELEASE_BUILD:-}" = false ]; then
+              # Only an explicit `false` means the Release build was skipped.
+              mode=tests
+            fi
           fi
           extra=""
           if [ "${REUSE:-}" = true ]; then
             mode=reused
             run_id=$(clean "${REUSED_RUN_ID:-}" '0-9')
-            extra=$(printf ',"reused_run":"%s","reused_run_id":%s' \
-              "$(clean "${REUSED_RUN:-}" 'A-Za-z0-9:/._-')" "${run_id:-null}")
+            extra=$(printf ',"reused_run":"%s","reused_run_id":%s,"reused_mode":"%s"' \
+              "$(clean "${REUSED_RUN:-}" 'A-Za-z0-9:/._-')" "${run_id:-null}" "$(clean "${REUSED_MODE:-}" 'a-z')")
+          elif [ "${HOLD:-}" = true ]; then
+            # The Mac jobs ran nothing, whatever the reason: never `full`.
+            case "${HOLD_KIND:-}" in
+              deferred|proven) mode="$HOLD_KIND" ;;
+              *) mode=none ;;
+            esac
+            extra=$(printf ',"hold_run":"%s"' "$(clean "${HOLD_RUN:-}" 'A-Za-z0-9:/._-')")
           fi
           pr=$(clean "${PR_NUMBER:-}" '0-9')
           mkdir -p "$RUNNER_TEMP/test-selection"

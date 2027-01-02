@@ -50,6 +50,12 @@ func shippedWorkflows(t *testing.T) map[string]string {
 // made out loud. A new NON-scheduled workflow passes untouched.
 var scheduledShipped = []string{
 	"profiles/ios/workflows/cleanup-ci.yml",
+	// The timer for iOS CI's nightly run, and only the timer: it dispatches
+	// ci.yml and spends no Mac time itself. Decided 2027-01-02: a retired
+	// project stops receiving it, so nothing starts a nightly run there, and
+	// keeps ci.yml, so its pull requests are still checked. A release of a
+	// retired project is unaffected: the release gate starts its own full run.
+	"profiles/ios/workflows/nightly.yml",
 	"profiles/supabase/workflows/health.yml",
 }
 

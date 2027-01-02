@@ -73,6 +73,7 @@ func TestCoordinationJobsRunOnPiGate(t *testing.T) {
 	want := []struct{ profile, file, job string }{
 		{"ios", "ci.yml", "changes"},
 		{"ios", "ci.yml", "ci-ok"},
+		{"ios", "nightly.yml", "start"},
 		{"web", "ci.yml", "changes"},
 		{"web", "ci.yml", "ci-ok"},
 		{"supabase", "ci.yml", "changes"},

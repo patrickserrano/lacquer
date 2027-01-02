@@ -274,7 +274,7 @@ table).
 | `missing_docs` | pre-commit `swiftlint-docs` (**`--strict`**, staged files) |
 | `Test` | CI-only — see below |
 | `Baseline` | `lacquer audit` (exit 4) — CI-only, it reads the pbxproj |
-| `Build (Release)` | CI-only: a full Release archive is not a commit-time cost, and CI now runs it on every code PR — so building Release locally duplicates it on the same Mac |
+| `Build (Release)` | CI-only: a full Release archive is not a commit-time cost. CI runs it on a pull request whose diff can reach it (anything but docs, string and asset catalogs, and Swift outside every block a configuration or destination can switch), on the nightly run after a deferred merge, and before every release — so building Release locally duplicates it on the same Mac |
 | `Detect changed paths` → drift audit | `lacquer audit` (exit 3) — run it locally any time |
 | `Lint` → Build Swift packages | CI-only, as a build: `swift build --build-tests --package-path <dir>` for a package `lacquer swift-components` lists reproduces it |
 

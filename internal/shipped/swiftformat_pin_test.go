@@ -414,7 +414,9 @@ func TestDependabotExcludesExactlyTheManagedWorkflows(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Project-owned: no profile ships it, so Dependabot must keep updating it.
-	if err := os.WriteFile(filepath.Join(wf, "nightly.yml"), []byte("name: nightly\n"), 0o644); err != nil {
+	// (It was called nightly.yml until the iOS profile began shipping a
+	// workflow of that name; the point is a name no profile ships.)
+	if err := os.WriteFile(filepath.Join(wf, "project-owned.yml"), []byte("name: project-owned\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cfg := soloConfig()
@@ -451,7 +453,7 @@ func TestDependabotExcludesExactlyTheManagedWorkflows(t *testing.T) {
 		t.Errorf("exclude-paths\n got: %v\nwant: %v", got, want)
 	}
 	for _, g := range got {
-		if strings.Contains(g, "nightly") {
+		if strings.Contains(g, "project-owned") {
 			t.Errorf("a project-owned workflow is excluded: %s", g)
 		}
 		if strings.Contains(g, "cleanup-ci") {

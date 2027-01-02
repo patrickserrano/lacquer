@@ -141,7 +141,7 @@ func (f *fakeAPI) calls() []string {
 	return strings.Fields(strings.ReplaceAll(string(data), " ", "_"))
 }
 
-// fields returns every `-f` field the step sent.
+// fields returns every `-f` field and `-d` body the step sent.
 func (f *fakeAPI) fields() string {
 	data, _ := os.ReadFile(filepath.Join(f.dir, "fields"))
 	return string(data)
@@ -281,7 +281,7 @@ while [ $# -gt 0 ]; do
     -o) out=$2; shift 2 ;;
     -D) hdr=$2; shift 2 ;;
     -w) fmt=$2; shift 2 ;;
-    -f|-F|--field|--raw-field) fields+=("$2"); shift 2 ;;
+    -f|-F|--field|--raw-field|-d|--data) fields+=("$2"); shift 2 ;;
     -H|--header|--max-time|--connect-timeout|--retry) shift 2 ;;
     -*) shift ;;
     *) target=$1; shift ;;

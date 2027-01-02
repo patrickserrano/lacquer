@@ -62,6 +62,7 @@ var droppedByRetirement = []string{
 	".github/dependabot.yml",
 	// ios
 	".github/workflows/ios-cleanup-ci.yml",
+	".github/workflows/ios-nightly.yml",
 	// supabase
 	".github/workflows/supabase-health.yml",
 }

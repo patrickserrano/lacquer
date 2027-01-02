@@ -18,6 +18,12 @@ import (
 //     the gate also needs for runs, jobs and artifacts; a permissions map has
 //     one value per scope, so `actions: write` is how "read + write" is spelled.
 //
+// A third came with the nightly run (2027-01-02), in a workflow of its own:
+//
+//   - iOS Nightly's `start` holds `actions: write` and nothing else, to
+//     dispatch iOS CI. It runs on a schedule or by hand, never on a pull
+//     request, and checks nothing out.
+//
 // Every other job's permissions are pinned here to exactly what they were
 // before, and the workflow-level defaults too, so a permission that drifts onto
 // a second job (the easy mistake: copy a block, or hoist it to the workflow
@@ -62,5 +68,8 @@ func TestOnlyTheReuseAndProvenanceJobsGainedPermissions(t *testing.T) {
 	assertPermissions(t, "ios release.yml", renderRelease(t, soloProject()), read, map[string]map[string]string{
 		"verify-ci-provenance": {"contents": "read", "checks": "read", "actions": "write"},
 		"build-and-deploy":     {"contents": "write"},
+	})
+	assertPermissions(t, "ios nightly.yml", renderIOSWorkflow(t, "nightly.yml", soloConfig(), ""), read, map[string]map[string]string{
+		"start": {"actions": "write"},
 	})
 }

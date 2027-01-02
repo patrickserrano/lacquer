@@ -48,7 +48,9 @@ package_resolved = "ci_scripts/Package.resolved"
 The Test job defaults to 20 minutes and its Run Tests step to 10. Timeout
 values must be integers from 1 to 360; the effective step limit must be no
 greater than the effective job limit. Omitted values retain their defaults.
-Test selection and the timeouts of other jobs are unchanged.
+Test selection and the timeouts of other jobs are unchanged. The rendered job
+limit is the configured value plus 60 minutes, the longest a heavy job waits for
+the host's heavy-job slot.
 
 `ci.ios_fail_on_own_source_warnings = true` opts the Build (Release) and Test
 jobs into failing when `xcodebuild` prints a Swift `warning:` for a file inside
@@ -373,7 +375,7 @@ shipping everything that costs money or attention **on a schedule**:
 
 | Dropped | Kept |
 |---------|------|
-| Any workflow whose `on:` block has a `schedule:` trigger (`ios-cleanup-ci.yml`, `supabase-health.yml`, and `ios-testflight-feedback.yml` where opted in) | `*-ci.yml`, `web-dependency-review.yml`, `web-env-validation.yml`, `ios-release.yml` |
+| Any workflow whose `on:` block has a `schedule:` trigger (`ios-cleanup-ci.yml`, `ios-nightly.yml`, `supabase-health.yml`, and `ios-testflight-feedback.yml` where opted in) | `*-ci.yml`, `web-dependency-review.yml`, `web-env-validation.yml`, `ios-release.yml` |
 | `.github/dependabot.yml` | every non-workflow asset |
 
 "Is scheduled" is read from each workflow's **content**, not from a list of
