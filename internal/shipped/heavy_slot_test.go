@@ -454,3 +454,102 @@ func TestAJobThatCannotGetTheSlotRunsAnywayAndSaysSo(t *testing.T) {
 		}
 	})
 }
+
+// One Mac can run runners under more than one macOS user, and the slot only
+// works if each of them can open the same file. Its mode must not follow the
+// umask of whichever job created it first: under `umask 077` it used to come
+// out 0600, and every job of another user then ran without the slot.
+func TestTheLockFileIsOpenToEveryRunnerOnTheHost(t *testing.T) {
+	h := newSlotHost(t)
+	h.script = "umask 077\n" + h.script
+	job := h.start(nil, false)
+	job.takes(10 * time.Second)
+	info, err := os.Stat(h.lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o644 {
+		t.Errorf("the lock file is %04o under umask 077, want 0644: a runner under another user cannot open it", got)
+	}
+	job.release()
+
+	// An existing file that is too tight is put right by its owner's next job.
+	if err := os.Chmod(h.lock, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	next := h.start(nil, false)
+	next.takes(10 * time.Second)
+	if info, err = os.Stat(h.lock); err != nil || info.Mode().Perm() != 0o644 {
+		t.Errorf("the owner's next job left the lock file %v (err %v), want 0644", info.Mode().Perm(), err)
+	}
+	next.release()
+}
+
+// One path, and no second one to fall back to: two paths are two locks, and
+// macOS clears old files out of /tmp.
+func TestTheSlotHasOnePath(t *testing.T) {
+	script := newSlotHost(t).script
+	if !strings.Contains(script, `lock="${HEAVY_SLOT_LOCK:-/Users/Shared/ci-heavy-job.lock}"`) {
+		t.Errorf("the wait step no longer defaults to /Users/Shared/ci-heavy-job.lock:\n%s", script)
+	}
+	if strings.Contains(script, "/tmp/ci-heavy-job.lock") {
+		t.Error("the wait step names a second lock path under /tmp")
+	}
+}
+
+// A heavy job's timeout-minutes carries an hour for the slot wait, whether or
+// not the job waited, so it no longer stops a build that hangs: the holder
+// gives the slot back at the working limit while the job could run on for
+// another hour beside the next one. The long step of each job that had no
+// limit of its own therefore has one, equal to the job's working limit.
+func TestTheLongStepOfAHeavyJobHasItsOwnLimit(t *testing.T) {
+	type stepDoc struct {
+		Jobs map[string]struct {
+			Timeout int `yaml:"timeout-minutes"`
+			Steps   []struct {
+				Name    string            `yaml:"name"`
+				Timeout int               `yaml:"timeout-minutes"`
+				Env     map[string]string `yaml:"env"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	for _, tc := range []struct {
+		label, rendered, job, step string
+		limit                      int
+	}{
+		{"ci.yml", renderIOSCI(t, soloConfig()), "build-release", "Build Release", 25},
+		{"release.yml", renderRelease(t, soloProject()), "build-and-deploy", "Build and archive", 45},
+	} {
+		var doc stepDoc
+		if err := yaml.Unmarshal([]byte(tc.rendered), &doc); err != nil {
+			t.Fatalf("%s: %v", tc.label, err)
+		}
+		job, ok := doc.Jobs[tc.job]
+		if !ok {
+			t.Fatalf("%s has no job %s", tc.label, tc.job)
+		}
+		found := false
+		hold := ""
+		for _, st := range job.Steps {
+			if v, ok := st.Env["SLOT_HOLD_MINUTES"]; ok {
+				hold = v
+			}
+			if st.Name != tc.step {
+				continue
+			}
+			found = true
+			if st.Timeout != tc.limit {
+				t.Errorf("%s: step %q has timeout-minutes %d, want %d", tc.label, tc.step, st.Timeout, tc.limit)
+			}
+		}
+		if !found {
+			t.Errorf("%s: job %s has no step %q", tc.label, tc.job, tc.step)
+		}
+		if hold != strconv.Itoa(tc.limit) {
+			t.Errorf("%s: job %s holds the slot for %q minutes, want %d: the step's limit and the hold must be the same working limit", tc.label, tc.job, hold, tc.limit)
+		}
+		if job.Timeout != tc.limit+tokens.HeavySlotWaitMinutes {
+			t.Errorf("%s: job %s has timeout-minutes %d, want the working limit plus the slot wait (%d)", tc.label, tc.job, job.Timeout, tc.limit+tokens.HeavySlotWaitMinutes)
+		}
+	}
+}

@@ -5,11 +5,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/patrickserrano/lacquer/internal/config"
 	"github.com/patrickserrano/lacquer/internal/gittest"
+	"gopkg.in/yaml.v3"
 )
 
 // The lighter-CI rules (2027-01-02). One Mac was building the same code two and
@@ -151,9 +153,15 @@ func TestPushReusesATestsOnlyRunAndSaysWhatItSkipped(t *testing.T) {
 // push run of this workflow whose record is `record`.
 func nightlyFixture(t *testing.T, sha string, record map[string]any) *fakeAPI {
 	t.Helper()
+	return nightlyFixtureOf(t, sha, iosRun(pushRunID, sha, "push", "completed", "success"), record)
+}
+
+// nightlyFixtureOf is the same with the one earlier run given in full.
+func nightlyFixtureOf(t *testing.T, sha string, run map[string]any, record map[string]any) *fakeAPI {
+	t.Helper()
 	f := newFakeAPI(t)
 	f.on("GET /repos/acme/demo/actions/workflows/ios-ci.yml/runs?head_sha="+sha+"&status=success&per_page=100", "200",
-		map[string]any{"workflow_runs": []any{iosRun(pushRunID, sha, "push", "completed", "success")}})
+		map[string]any{"workflow_runs": []any{run}})
 	if record != nil {
 		f.on("GET /repos/acme/demo/actions/runs/"+itoa(pushRunID)+"/artifacts?name=test-selection&per_page=100", "200", artifacts(555))
 		f.on("GET /repos/acme/demo/actions/artifacts/555/zip", "200", zipped(t, "test-selection.json", record))
@@ -163,15 +171,55 @@ func nightlyFixture(t *testing.T, sha string, record map[string]any) *fakeAPI {
 	return f
 }
 
+// runNightly runs the reuse step as the run the nightly workflow dispatches:
+// a workflow_dispatch with the `nightly` input set.
 func runNightly(t *testing.T, f *fakeAPI, dir, sha string) stepResult {
 	t.Helper()
-	return runReuse(t, f, dir, sha, map[string]string{"EVENT_NAME": "schedule"})
+	return runReuse(t, f, dir, sha, map[string]string{"EVENT_NAME": "workflow_dispatch", "NIGHTLY": "true"})
 }
 
-// The nightly run owes main a full run, Release build included, unless this
-// exact commit already has one. Every way a green run can fall short of that
-// is a case here, because a nightly that skips when it should not is the last
-// run that would have caught a break before a release.
+// The nightly run exists for one thing: a commit whose tests no green run has
+// passed for its tree. That is a deferred merge, or a commit with no proof at
+// all. It is NOT a tree whose tests passed and whose Release build a pull
+// request skipped: the next pull request that needs the build, or the release
+// gate, covers that, and running the whole suite again at night for it cost
+// three times what the skip saved.
+func TestNightlyRunsForADeferredMergeAndNotForASkippedReleaseBuild(t *testing.T) {
+	dir, sha, tree := commitRepo(t)
+	pushURL := "https://github.com/acme/demo/actions/runs/" + itoa(pushRunID)
+
+	deferred := map[string]any{"head": sha, "tree": tree, "mode": "deferred", "hold_run": prRunURL}
+	res := runNightly(t, nightlyFixture(t, sha, deferred), dir, sha)
+	assertRunsNow(t, res, "no green run of this workflow has tested")
+	if skipped := macJobsHeldBy(t, res.outputs); len(skipped) != 0 {
+		t.Errorf("the nightly after a deferred merge skips %v; it is the run that tests that merge", skipped)
+	}
+
+	testsOnly := map[string]any{"head": sha, "tree": tree, "mode": "reused", "reused_mode": "tests", "reused_run": prRunURL}
+	res = runNightly(t, nightlyFixture(t, sha, testsOnly), dir, sha)
+	assertHeld(t, res, "proven", pushURL)
+	if skipped := macJobsHeldBy(t, res.outputs); len(skipped) < 4 {
+		t.Errorf("the nightly after a merge whose tests passed skips only %v; it must run no Mac job", skipped)
+	}
+}
+
+// macJobsHeldBy returns the Mac jobs whose hold guard skips them under the
+// given `changes` outputs, in a project that also has a watch job.
+// TestEveryMacJobCarriesTheHoldGuard holds every Mac job to carrying it.
+func macJobsHeldBy(t *testing.T, outputs map[string]string) []string {
+	t.Helper()
+	var held []string
+	for name, job := range parseReuseDoc(t, watchProject()).Jobs {
+		if isMacJob(job.RunsOn) && strings.Contains(job.If, holdGuard) && outputs["hold"] == "true" {
+			held = append(held, name)
+		}
+	}
+	return held
+}
+
+// Every way a green push run can fall short of "the whole test suite passed
+// for this tree" is a case here, because a nightly that skips when it should
+// not leaves a deferred merge untested until a release.
 func TestNightlyRunsTheFullSuiteUnlessTheCommitIsProven(t *testing.T) {
 	dir, sha, tree := commitRepo(t)
 	pushURL := "https://github.com/acme/demo/actions/runs/" + itoa(pushRunID)
@@ -183,11 +231,15 @@ func TestNightlyRunsTheFullSuiteUnlessTheCommitIsProven(t *testing.T) {
 		"a full push run":      {map[string]any{"head": sha, "tree": tree, "mode": "full"}, true, ""},
 		"a reuse of a full PR": {map[string]any{"head": sha, "tree": tree, "mode": "reused", "reused_mode": "full"}, true, ""},
 		"a reuse of a PR that skipped the Release build": {
-			map[string]any{"head": sha, "tree": tree, "mode": "reused", "reused_mode": "tests"}, false, "no green run of this workflow has tested"},
+			map[string]any{"head": sha, "tree": tree, "mode": "reused", "reused_mode": "tests"}, true, ""},
+		"a reuse of a run that failed": {
+			map[string]any{"head": sha, "tree": tree, "mode": "reused", "reused_mode": "failed"}, false, "no green run of this workflow has tested"},
+		"a run whose jobs did not pass": {map[string]any{"head": sha, "tree": tree, "mode": "failed"}, false, "no green run of this workflow has tested"},
+		"a push record that says tests": {map[string]any{"head": sha, "tree": tree, "mode": "tests"}, false, "no green run of this workflow has tested"},
 		"a reuse that does not say what it reused": {
 			map[string]any{"head": sha, "tree": tree, "mode": "reused"}, false, "no green run of this workflow has tested"},
 		"a deferred merge":            {map[string]any{"head": sha, "tree": tree, "mode": "deferred"}, false, "no green run of this workflow has tested"},
-		"an earlier no-op nightly":    {map[string]any{"head": sha, "tree": tree, "mode": "proven"}, false, "no green run of this workflow has tested"},
+		"a push run that says proven": {map[string]any{"head": sha, "tree": tree, "mode": "proven"}, false, "no green run of this workflow has tested"},
 		"a full run of another tree":  {map[string]any{"head": sha, "tree": otherTree, "mode": "full"}, false, "no green run of this workflow has tested"},
 		"a run whose record is gone":  {nil, false, "no green run of this workflow has tested"},
 		"a docs-only run (mode none)": {map[string]any{"head": sha, "tree": tree, "mode": "none"}, false, "no green run of this workflow has tested"},
@@ -199,6 +251,49 @@ func TestNightlyRunsTheFullSuiteUnlessTheCommitIsProven(t *testing.T) {
 				return
 			}
 			assertRunsNow(t, res, tc.reason)
+		})
+	}
+}
+
+// A record is an artifact, and an artifact expires: in two days where a
+// repository caps retention there. If the record were the only proof, a quiet
+// repository would run its whole suite again every time one expired. A green
+// DISPATCHED run of the commit is proof that lasts: a dispatch that is not the
+// nightly always runs everything, and a green nightly either ran everything or
+// was held on a proof CI OK checked. So the first green nightly settles a
+// commit, and every later night costs one API call.
+func TestNightlyTakesAGreenDispatchedRunAsLastingProof(t *testing.T) {
+	dir, sha, tree := commitRepo(t)
+	pushURL := "https://github.com/acme/demo/actions/runs/" + itoa(pushRunID)
+	full := map[string]any{"head": sha, "tree": tree, "mode": "full"}
+	for name, tc := range map[string]struct {
+		run    map[string]any
+		record map[string]any
+		proven bool
+	}{
+		"an earlier nightly whose record expired":       {iosRun(pushRunID, sha, "workflow_dispatch", "completed", "success"), nil, true},
+		"the release gate's full run":                   {iosRun(pushRunID, sha, "workflow_dispatch", "completed", "success"), full, true},
+		"a push run whose record expired":               {iosRun(pushRunID, sha, "push", "completed", "success"), nil, false},
+		"a pull request's run, whatever it recorded":    {iosRun(pushRunID, sha, "pull_request", "completed", "success"), full, false},
+		"a dispatched run that is red":                  {iosRun(pushRunID, sha, "workflow_dispatch", "completed", "failure"), full, false},
+		"a dispatched run that was cancelled":           {iosRun(pushRunID, sha, "workflow_dispatch", "completed", "cancelled"), full, false},
+		"a dispatched run still going":                  {iosRun(pushRunID, sha, "workflow_dispatch", "in_progress", ""), full, false},
+		"a dispatched run of another commit":            {iosRun(pushRunID, prHead, "workflow_dispatch", "completed", "success"), full, false},
+		"an event this workflow does not have (a cron)": {iosRun(pushRunID, sha, "schedule", "completed", "success"), nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := nightlyFixtureOf(t, sha, tc.run, tc.record)
+			res := runNightly(t, f, dir, sha)
+			if !tc.proven {
+				assertRunsNow(t, res, "no green run of this workflow has tested")
+				return
+			}
+			assertHeld(t, res, "proven", pushURL)
+			for _, c := range f.calls() {
+				if strings.Contains(c, "/artifacts") {
+					t.Errorf("a dispatched run was asked for its record (%s): that proof must not depend on an artifact", c)
+				}
+			}
 		})
 	}
 }
@@ -234,17 +329,32 @@ func TestNightlyLookupFailuresRunTheFullSuite(t *testing.T) {
 }
 
 // Only a push to main and the nightly run are ever held or reused. A pull
-// request, a dispatch (the release gate's full run) and a push elsewhere leave
-// the step silently and run everything.
+// request, a dispatch that does not say it is the nightly (the release gate's
+// full run) and a push elsewhere leave the step silently and run everything.
+//
+// The fixture is a commit the nightly WOULD find proven, so a case that took
+// the nightly's path by mistake is held and fails here. `nightly` is an input,
+// and only a dispatch carries inputs: the same word on any other event, or any
+// value of it but exactly `true`, changes nothing.
 func TestOnlyAPushAndTheNightlyAreEverHeld(t *testing.T) {
 	dir, sha, tree := commitRepo(t)
+	proven := map[string]any{"head": sha, "tree": tree, "mode": "full"}
+	if res := runNightly(t, nightlyFixture(t, sha, proven), dir, sha); res.outputs["hold"] != "true" {
+		t.Fatalf("the fixture is not held on the nightly run, so the cases below prove nothing:\n%s", res.out)
+	}
 	for name, over := range map[string]map[string]string{
-		"pull_request":      {"EVENT_NAME": "pull_request", "GIT_REF": "refs/pull/7/merge"},
-		"workflow_dispatch": {"EVENT_NAME": "workflow_dispatch"},
-		"push to a branch":  {"EVENT_NAME": "push", "GIT_REF": "refs/heads/feat/x"},
+		"pull_request":                      {"EVENT_NAME": "pull_request", "GIT_REF": "refs/pull/7/merge"},
+		"a pull request that says nightly":  {"EVENT_NAME": "pull_request", "GIT_REF": "refs/pull/7/merge", "NIGHTLY": "true"},
+		"workflow_dispatch":                 {"EVENT_NAME": "workflow_dispatch"},
+		"a dispatch with nightly off":       {"EVENT_NAME": "workflow_dispatch", "NIGHTLY": "false"},
+		"a dispatch with nightly misspelt":  {"EVENT_NAME": "workflow_dispatch", "NIGHTLY": "True"},
+		"a schedule event":                  {"EVENT_NAME": "schedule"},
+		"a schedule event that says so too": {"EVENT_NAME": "schedule", "NIGHTLY": "true"},
+		"push to a branch":                  {"EVENT_NAME": "push", "GIT_REF": "refs/heads/feat/x"},
+		"push to a branch that says so too": {"EVENT_NAME": "push", "GIT_REF": "refs/heads/feat/x", "NIGHTLY": "true"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := reuseFixture(t, sha, otherTree)
+			f := nightlyFixture(t, sha, proven)
 			res := runReuse(t, f, dir, sha, over)
 			if res.outputs["hold"] != "false" || res.outputs["reuse"] != "false" {
 				t.Errorf("hold=%q reuse=%q on a %s run, want both false\n%s", res.outputs["hold"], res.outputs["reuse"], name, res.out)
@@ -297,14 +407,23 @@ func TestEveryMacJobCarriesTheHoldGuard(t *testing.T) {
 // as passing. So CI OK is what refuses a hold that no rule allows.
 func TestCIOKRequiresAHoldToProveItself(t *testing.T) {
 	agg := ciOKAggregator(t)
-	for _, k := range []string{"HOLD", "HOLD_KIND", "HOLD_RUN"} {
+	for _, k := range []string{"HOLD", "HOLD_KIND", "HOLD_RUN", "NIGHTLY"} {
 		if _, ok := agg.Env[k]; !ok {
 			t.Fatalf("the CI OK aggregator's env does not define %s (has %v)", k, keysOf(agg.Env))
 		}
 	}
+	// Both readers of `nightly` must read the dispatch input itself. Anything
+	// else (a repository variable, a ref name) is a way to skip every Mac job
+	// on a run nobody meant as the nightly.
+	reuse := parseReuseDoc(t, soloConfig()).stepByID(t, "changes", "reuse")
+	for who, got := range map[string]string{"CI OK": agg.Env["NIGHTLY"], "the reuse step": reuse.Env["NIGHTLY"]} {
+		if got != "${{ github.event.inputs.nightly }}" {
+			t.Errorf("%s reads NIGHTLY from %q, want the dispatch input", who, got)
+		}
+	}
 	green := map[string]string{"changes": "success", "lint": "skipped", "build-release": "skipped", "test": "skipped"}
 	env := func(kv ...string) map[string]string {
-		m := map[string]string{"REUSE": "false", "REUSED_RUN": "", "EVENT_NAME": "push", "TREE": "abc", "HOLD": "true", "HOLD_KIND": "deferred", "HOLD_RUN": prRunURL}
+		m := map[string]string{"REUSE": "false", "REUSED_RUN": "", "EVENT_NAME": "push", "NIGHTLY": "", "TREE": "abc", "HOLD": "true", "HOLD_KIND": "deferred", "HOLD_RUN": prRunURL}
 		for i := 0; i < len(kv); i += 2 {
 			m[kv[i]] = kv[i+1]
 		}
@@ -317,12 +436,17 @@ func TestCIOKRequiresAHoldToProveItself(t *testing.T) {
 		summary  string
 	}{
 		{"a deferred merge naming the PR run", env(), false, "Deferred to the nightly run"},
-		{"a proven commit on the nightly run", env("EVENT_NAME", "schedule", "HOLD_KIND", "proven"), false, "Nothing to run tonight"},
+		{"a proven commit on the nightly run", env("EVENT_NAME", "workflow_dispatch", "NIGHTLY", "true", "HOLD_KIND", "proven"), false, "Nothing to run tonight"},
 		{"no hold", env("HOLD", "false", "HOLD_KIND", "", "HOLD_RUN", ""), false, ""},
 		{"a deferral naming no run", env("HOLD_RUN", ""), true, ""},
 		{"a deferral on a pull request", env("EVENT_NAME", "pull_request"), true, ""},
 		{"a deferral on a dispatch (the release gate's run)", env("EVENT_NAME", "workflow_dispatch"), true, ""},
-		{"a deferral on the nightly run", env("EVENT_NAME", "schedule"), true, ""},
+		{"a deferral on the nightly run", env("EVENT_NAME", "workflow_dispatch", "NIGHTLY", "true"), true, ""},
+		{"proven on a dispatch that is not the nightly (the release gate's run)", env("EVENT_NAME", "workflow_dispatch", "HOLD_KIND", "proven"), true, ""},
+		{"proven on a dispatch with nightly off", env("EVENT_NAME", "workflow_dispatch", "NIGHTLY", "false", "HOLD_KIND", "proven"), true, ""},
+		{"proven on a schedule event", env("EVENT_NAME", "schedule", "HOLD_KIND", "proven"), true, ""},
+		{"proven on a pull request that says nightly", env("EVENT_NAME", "pull_request", "NIGHTLY", "true", "HOLD_KIND", "proven"), true, ""},
+		{"a deferral on a push that says nightly", env("NIGHTLY", "true"), true, ""},
 		{"proven on a push", env("HOLD_KIND", "proven"), true, ""},
 		{"a hold of no kind", env("HOLD_KIND", ""), true, ""},
 		{"a hold of an unknown kind", env("HOLD_KIND", "later"), true, ""},
@@ -351,11 +475,37 @@ func TestCIOKRequiresAHoldToProveItself(t *testing.T) {
 func TestRunRecordNamesEveryWayARunTestedLess(t *testing.T) {
 	doc := parseReuseDoc(t, soloConfig())
 	rec := doc.stepByID(t, "ci-ok", "record")
+	// The results must be the needed jobs' own, all of them, and the script's
+	// floor of four must be the fewest the job can have: the path filter,
+	// Lint, Build (Release) and Test.
+	if got := rec.Env["NEEDS_RESULTS"]; got != "${{ join(needs.*.result, ' ') }}" {
+		t.Errorf("NEEDS_RESULTS is %q, want every needed job's result", got)
+	}
+	if got := rec.Env["BUILD_RESULT"]; got != "${{ needs.build-release.result }}" {
+		t.Errorf("BUILD_RESULT is %q, want the Release build's own result", got)
+	}
+	for name, cfg := range map[string]*config.Config{"solo": soloConfig(), "watch": watchProject()} {
+		var jobs ciJobDoc
+		if err := yaml.Unmarshal([]byte(renderIOSCI(t, cfg)), &jobs); err != nil {
+			t.Fatal(err)
+		}
+		needs := jobNeedsList(jobs.Jobs["ci-ok"].Needs)
+		want := []string{"changes", "lint", "build-release", "test"}
+		if name == "watch" {
+			want = append(want, "watch-test")
+		}
+		if !reflect.DeepEqual(needs, want) {
+			t.Errorf("%s: CI OK needs %v, want %v: the record counts these results", name, needs, want)
+		}
+	}
 	base := map[string]string{
 		"PR_NUMBER": "7", "HEAD_SHA": prHead, "TREE": "abc", "CODE": "true", "XCODEPROJ": "true", "SAME_REPO": "true",
 		"REUSE": "false", "REUSED_RUN": "", "REUSED_RUN_ID": "", "REUSED_MODE": "", "RELEASE_BUILD": "true",
 		"HOLD": "false", "HOLD_KIND": "", "HOLD_RUN": "",
+		"NEEDS_RESULTS": "success success success success", "BUILD_RESULT": "success",
 	}
+	const skippedMac = "success skipped skipped skipped"
+	buildSkipped := []string{"RELEASE_BUILD", "false", "BUILD_RESULT", "skipped", "NEEDS_RESULTS", "success success skipped success"}
 	with := func(kv ...string) map[string]string {
 		m := map[string]string{}
 		for k, v := range base {
@@ -372,18 +522,36 @@ func TestRunRecordNamesEveryWayARunTestedLess(t *testing.T) {
 		want map[string]string
 	}{
 		{"a PR that built Release", base, map[string]string{"mode": "full"}},
-		{"a PR that skipped the Release build", with("RELEASE_BUILD", "false"), map[string]string{"mode": "tests"}},
+		{"a PR that skipped the Release build", with(buildSkipped...), map[string]string{"mode": "tests"}},
 		{"release_build unset builds, so full", with("RELEASE_BUILD", ""), map[string]string{"mode": "full"}},
-		{"a docs-only PR is none even with release_build false", with("CODE", "false", "RELEASE_BUILD", "false"), map[string]string{"mode": "none"}},
-		{"a push that reused a tests-only run", with("PR_NUMBER", "", "REUSE", "true", "REUSED_RUN", prRunURL, "REUSED_RUN_ID", "101", "REUSED_MODE", "tests"),
+		{"with a watch job, five results", with("NEEDS_RESULTS", "success success success success success"), map[string]string{"mode": "full"}},
+		{"a docs-only PR is none even with release_build false", with("CODE", "false", "RELEASE_BUILD", "false", "NEEDS_RESULTS", skippedMac, "BUILD_RESULT", "skipped"), map[string]string{"mode": "none"}},
+		{"a push that reused a tests-only run", with("PR_NUMBER", "", "REUSE", "true", "REUSED_RUN", prRunURL, "REUSED_RUN_ID", "101", "REUSED_MODE", "tests", "NEEDS_RESULTS", skippedMac, "BUILD_RESULT", "skipped"),
 			map[string]string{"mode": "reused", "reused_mode": "tests", "reused_run": prRunURL}},
-		{"a push that reused a full run", with("PR_NUMBER", "", "REUSE", "true", "REUSED_RUN", prRunURL, "REUSED_RUN_ID", "101", "REUSED_MODE", "full"),
+		{"a push that reused a full run", with("PR_NUMBER", "", "REUSE", "true", "REUSED_RUN", prRunURL, "REUSED_RUN_ID", "101", "REUSED_MODE", "full", "NEEDS_RESULTS", skippedMac, "BUILD_RESULT", "skipped"),
 			map[string]string{"mode": "reused", "reused_mode": "full"}},
-		{"a deferred merge", with("PR_NUMBER", "", "HOLD", "true", "HOLD_KIND", "deferred", "HOLD_RUN", prRunURL),
+		{"a deferred merge", with("PR_NUMBER", "", "HOLD", "true", "HOLD_KIND", "deferred", "HOLD_RUN", prRunURL, "NEEDS_RESULTS", skippedMac, "BUILD_RESULT", "skipped"),
 			map[string]string{"mode": "deferred", "hold_run": prRunURL}},
-		{"a no-op nightly", with("PR_NUMBER", "", "HOLD", "true", "HOLD_KIND", "proven", "HOLD_RUN", prRunURL),
+		{"a no-op nightly", with("PR_NUMBER", "", "HOLD", "true", "HOLD_KIND", "proven", "HOLD_RUN", prRunURL, "NEEDS_RESULTS", skippedMac, "BUILD_RESULT", "skipped"),
 			map[string]string{"mode": "proven", "hold_run": prRunURL}},
 		{"a hold of an unknown kind is never full", with("PR_NUMBER", "", "HOLD", "true", "HOLD_KIND", "full"), map[string]string{"mode": "none"}},
+
+		// `full` and `tests` say what PASSED in this attempt, not what was
+		// expected: a run keeps one record per attempt, so a red attempt's
+		// record saying `full` could vouch for a later, green attempt that
+		// tested nothing.
+		{"the tests failed", with("NEEDS_RESULTS", "success success success failure"), map[string]string{"mode": "failed"}},
+		{"the Release build failed", with("NEEDS_RESULTS", "success success failure success", "BUILD_RESULT", "failure"), map[string]string{"mode": "failed"}},
+		{"the tests were cancelled", with("NEEDS_RESULTS", "success success success cancelled"), map[string]string{"mode": "failed"}},
+		{"lint failed, so the rest was skipped", with("NEEDS_RESULTS", "success failure skipped skipped", "BUILD_RESULT", "skipped"), map[string]string{"mode": "failed"}},
+		{"the watch tests failed", with("NEEDS_RESULTS", "success success success success failure"), map[string]string{"mode": "failed"}},
+		{"the tests were skipped and nothing says why", with("NEEDS_RESULTS", "success success success skipped"), map[string]string{"mode": "failed"}},
+		{"the Release build was skipped though the filter asked for it", with("NEEDS_RESULTS", "success success skipped success", "BUILD_RESULT", "skipped"), map[string]string{"mode": "failed"}},
+		{"release_build unset and the build skipped is not tests", with("RELEASE_BUILD", "", "NEEDS_RESULTS", "success success skipped success", "BUILD_RESULT", "skipped"), map[string]string{"mode": "failed"}},
+		{"a skip that is not the Release build's", with("RELEASE_BUILD", "false", "NEEDS_RESULTS", "success success success skipped"), map[string]string{"mode": "failed"}},
+		{"tests failed on a PR that skipped the build", with("RELEASE_BUILD", "false", "BUILD_RESULT", "skipped", "NEEDS_RESULTS", "success success skipped failure"), map[string]string{"mode": "failed"}},
+		{"the results were not read at all", with("NEEDS_RESULTS", ""), map[string]string{"mode": "failed"}},
+		{"too few results to be the whole list", with("NEEDS_RESULTS", "success success"), map[string]string{"mode": "failed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for k := range tc.env {
@@ -548,6 +716,21 @@ func TestPullRequestSkipsTheReleaseBuildOnlyWhenTheDiffCannotReachIt(t *testing.
 		"a new Swift file with a DEBUG block": {nil, map[string]*string{"New.swift": sp(viewWithDebugPreview)}, true, "inside a conditional block"},
 		"a deleted Swift file with a DEBUG block": {
 			map[string]string{"Old.swift": viewWithDebugPreview}, map[string]*string{"Old.swift": nil}, true, "inside a conditional block"},
+		// Test builds for the simulator and Build (Release) is the only device
+		// build a pull request gets, so these two switch code exactly as DEBUG
+		// does: nothing else on the pull request compiles the other branch.
+		"the device branch of #if targetEnvironment(simulator)": {
+			map[string]string{"a.swift": "#if targetEnvironment(simulator)\nlet a = 1\n#else\nlet a = 2\n#endif\n"},
+			map[string]*string{"a.swift": sp("#if targetEnvironment(simulator)\nlet a = 1\n#else\nlet a = missing()\n#endif\n")}, true, "inside a conditional block"},
+		"inside #if !targetEnvironment(simulator)": {
+			map[string]string{"a.swift": "#if !targetEnvironment(simulator)\nlet a = 1\n#endif\n"},
+			map[string]*string{"a.swift": sp("#if !targetEnvironment(simulator)\nlet a = 2\n#endif\n")}, true, "inside a conditional block"},
+		"inside #if arch(arm64)": {
+			map[string]string{"a.swift": "#if arch(arm64)\nlet a = 1\n#endif\n"},
+			map[string]*string{"a.swift": sp("#if arch(arm64)\nlet a = 2\n#endif\n")}, true, "inside a conditional block"},
+		"a platform test joined to a simulator test": {
+			map[string]string{"a.swift": "#if os(iOS) && targetEnvironment(simulator)\nlet a = 1\n#endif\n"},
+			map[string]*string{"a.swift": sp("#if os(iOS) && targetEnvironment(simulator)\nlet a = 2\n#endif\n")}, true, "inside a conditional block"},
 		"an #if that never closes": {
 			map[string]string{"a.swift": "let a = 1\n"},
 			map[string]*string{"a.swift": sp("let a = 2\n#if os(iOS)\nlet b = 1\n")}, true, "could not be read"},
@@ -557,6 +740,8 @@ func TestPullRequestSkipsTheReleaseBuildOnlyWhenTheDiffCannotReachIt(t *testing.
 		"an xcconfig":               {nil, map[string]*string{"Config/Release.xcconfig": sp("A = 1\n")}, true, "is not a Swift source"},
 		"the pbxproj":               {nil, map[string]*string{"Demo.xcodeproj/project.pbxproj": sp("x\n")}, true, "is not a Swift source"},
 		"Package.swift":             {nil, map[string]*string{"Packages/Core/Package.swift": sp("// swift-tools-version: 6.0\n")}, true, "is a package manifest"},
+		"a versioned manifest":      {nil, map[string]*string{"Packages/Core/Package@swift-6.0.swift": sp("// swift-tools-version: 6.0\n")}, true, "is a package manifest"},
+		"a versioned root manifest": {nil, map[string]*string{"Package@swift-5.9.swift": sp("// swift-tools-version: 5.9\n")}, true, "is a package manifest"},
 		"Package.resolved":          {nil, map[string]*string{"Package.resolved": sp("{}\n")}, true, "is not a Swift source"},
 		"a workflow":                {nil, map[string]*string{".github/workflows/ios-ci.yml": sp("name: x\n")}, true, "is not a Swift source"},
 		"a script":                  {nil, map[string]*string{"scripts/build.sh": sp("#!/bin/sh\n")}, true, "is not a Swift source"},

@@ -1,0 +1,153 @@
+name: iOS Nightly
+
+# The timer for iOS CI's nightly run, and nothing else.
+#
+# iOS CI no longer tests every merge at once: a merge whose tree differs from
+# the tree its pull request tested is deferred (ios-ci.yml says when). The
+# nightly run is what then tests the default branch as it stands: lint, the
+# full tests and the Release build.
+#
+# That run is iOS CI's own. This workflow only starts it, by dispatching
+# ios-ci.yml with `nightly` set, and it lives apart from ios-ci.yml for one
+# reason: a retired project stops receiving every workflow that has a
+# `schedule` trigger. With the timer in ios-ci.yml, retiring a project would
+# have taken its pull-request checks away. Here, retiring a project removes
+# the timer and leaves the checks.
+#
+# No Mac time is spent in this workflow. iOS CI spends none either on a night
+# when the head commit's tests are already proven green: its reuse step finds
+# the run that says so and every Mac job skips. So the Mac works at night only
+# for a deferred merge, or for a commit with no green run behind it.
+
+on:
+  schedule:
+    # 02:23 UTC, once a day. Off the hour, where GitHub's schedule queue is
+    # shortest, and not the cleanup workflow's minute (07:00 UTC): both wake
+    # every iOS repository on the same host. A scheduled run always runs on the
+    # default branch.
+    - cron: '23 2 * * *'
+  # By hand, for the branch it is dispatched on: the same question (does this
+  # commit already have a full green run?) and the same full run if not.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  start:
+    name: Start the nightly iOS CI run
+    # `pi-gate` (free): one API call. Schedule and manual dispatch only, so no
+    # pull-request code ever runs here with a token that may start workflows.
+    runs-on: [self-hosted, Linux, pi-gate]
+    timeout-minutes: 5
+    permissions:
+      # A job-level block REPLACES the workflow default. Dispatching a workflow
+      # is the one thing this job does, and `actions: write` is what it takes.
+      # Write includes read, which the look at this commit's runs needs.
+      # Nothing is checked out, so `contents` is not granted.
+      actions: write
+    steps:
+      - name: Dispatch iOS CI with nightly set
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          # On a schedule this is the default branch, whatever it is called.
+          GIT_REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          API_URL: ${{ github.api_url }}
+        run: |
+          # `set +e`: GitHub's default shell is `bash -e`, and this script must
+          # reach its own retry and its own error past a call that fails.
+          set +e
+          set -uo pipefail
+          # A night that starts nothing must be red, not quiet: the nightly run
+          # is what tests a deferred merge, and nobody is watching at this hour.
+          fail() {
+            echo "::error title=Nightly run not started::$*"
+            exit 1
+          }
+          for tool in curl jq perl; do
+            command -v "$tool" >/dev/null 2>&1 || fail "$tool is not installed on this runner"
+          done
+          [ -n "${GIT_REF:-}" ] || fail "this run names no ref to test"
+
+          bound="${NIGHTLY_API_TIMEOUT:-20}"
+          backoff_first="${NIGHTLY_BACKOFF_1:-10}"
+          backoff_second="${NIGHTLY_BACKOFF_2:-30}"
+          work="${RUNNER_TEMP:-/tmp}/nightly-dispatch"
+          mkdir -p "$work"
+          # jq builds the body: a ref name may hold a quote.
+          body=$(jq -cn --arg ref "$GIT_REF" '{ref: $ref, inputs: {nightly: "true"}}') \
+            || fail "could not build the request for $GIT_REF"
+
+          # Not beside a run of the same commit. The nightly run has a
+          # concurrency group of its own, so nothing makes it wait for a push
+          # or dispatched run of this commit that is still queued or running,
+          # and it would test the same code next to it for nothing. That run
+          # decides instead; if it ends red or deferred, tomorrow night looks
+          # again. A lookup that fails starts the nightly: one run too many is
+          # the safe side.
+          going=""
+          code=$(perl -e 'alarm shift; exec @ARGV' "$bound" \
+            curl -sS --max-time "$bound" --connect-timeout 10 \
+              -o "$work/runs.json" -w '%{http_code}' \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "$API_URL/repos/$REPO/actions/workflows/ios-ci.yml/runs?head_sha=${SHA:-}&per_page=100") || code=""
+          case "$code" in
+            2??)
+              going=$(jq -r --arg h "${SHA:-}" '[.workflow_runs[] | select(.head_sha == $h and .event != "pull_request" and .status != "completed") | .html_url // "a run"] | first // empty' "$work/runs.json" 2>/dev/null) || going=""
+              ;;
+            *) echo "Could not list iOS CI's runs of ${SHA:-this commit} (${code:-no answer}); starting the nightly run anyway." ;;
+          esac
+          if [ -n "$going" ]; then
+            echo "Not started tonight: $going, an iOS CI run of this commit (${SHA:-unknown}), is still going, and it decides. Tomorrow night looks again." | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            exit 0
+          fi
+
+          # Three attempts, and only a 5xx or no answer at all is tried again.
+          # A retry after a POST that GitHub did accept starts a second nightly
+          # run; that is harmless, because the nightly runs share one
+          # concurrency group, so the second waits and then finds the commit
+          # proven by the first.
+          attempt=1
+          while :; do
+            code=$(perl -e 'alarm shift; exec @ARGV' "$bound" \
+              curl -sS --max-time "$bound" --connect-timeout 10 \
+                -o "$work/response.json" -w '%{http_code}' \
+                -X POST \
+                -H "Authorization: Bearer $GH_TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                -H "X-GitHub-Api-Version: 2022-11-28" \
+                -d "$body" \
+                "$API_URL/repos/$REPO/actions/workflows/ios-ci.yml/dispatches")
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              case "$rc" in
+                28|142) last="no answer within ${bound}s" ;;
+                *) last="curl exit $rc" ;;
+              esac
+              transient=yes
+            else
+              last="HTTP $code"
+              case "$code" in
+                2??) break ;;
+                000|5??) transient=yes ;;
+                *) transient=no ;;
+              esac
+            fi
+            if [ "$transient" = no ] || [ "$attempt" -ge 3 ]; then
+              message=$(jq -r '.message // empty' "$work/response.json" 2>/dev/null | head -c 300)
+              hint=""
+              case "$last" in
+                "HTTP 404") hint=" This repository has no ios-ci.yml on $GIT_REF, or the token may not start workflows." ;;
+                "HTTP 422") hint=" The ios-ci.yml on $GIT_REF does not accept the 'nightly' input: it is older than this workflow, or a hand-kept copy." ;;
+              esac
+              fail "dispatching ios-ci.yml on $GIT_REF failed after $attempt attempt(s): $last${message:+ ($message)}.$hint"
+            fi
+            echo "Attempt $attempt did not start the run ($last); trying again."
+            if [ "$attempt" -eq 1 ]; then sleep "$backoff_first"; else sleep "$backoff_second"; fi
+            attempt=$(( attempt + 1 ))
+          done
+          echo "Started iOS CI's nightly run on $GIT_REF (attempt $attempt). It is named 'iOS CI nightly' in the Actions list." | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

@@ -88,7 +88,7 @@ func TestReleaseStartsAFullRunWhenTheOnlyRunIsANoOpNightly(t *testing.T) {
 	dir, sha, tree := commitRepo(t)
 	f := noIOSRunFixture(t, sha, tree)
 	withGreenPushRun(t, f, sha, map[string]any{"pr": nil, "head": sha, "tree": tree, "mode": "proven", "hold_run": prRunURL})
-	run := iosRun(pushRunID, sha, "schedule", "completed", "success")
+	run := iosRun(pushRunID, sha, "workflow_dispatch", "completed", "success")
 	f.on("GET /repos/acme/demo/actions/runs?check_suite_id=900", "200", map[string]any{"workflow_runs": []any{run}})
 	greenRun(f, run)
 	assertDispatchedThenReleased(t, f, runProvenance(t, f, dir, sha, nil), "ran mode 'proven', and only a FULL run proves a release")
@@ -130,11 +130,13 @@ func TestReleaseIsBlockedWhenTheFullRunItStartedFails(t *testing.T) {
 }
 
 // The nightly run is a full run of main's head commit, so a release of that
-// commit the next morning needs no run of its own.
+// commit the next morning needs no run of its own. It is a dispatched run: the
+// nightly workflow starts it, and it carries no dispatch id of the gate's.
 func TestReleaseAcceptsTheNightlyFullRun(t *testing.T) {
 	dir, sha, tree := commitRepo(t)
 	f := fullPushFixture(t, sha, tree)
-	run := iosRun(pushRunID, sha, "schedule", "completed", "success")
+	run := iosRun(pushRunID, sha, "workflow_dispatch", "completed", "success")
+	run["display_title"] = "iOS CI nightly"
 	f.on("GET /repos/acme/demo/actions/runs?check_suite_id=900", "200", map[string]any{"workflow_runs": []any{run}})
 	greenRun(f, run)
 	f.on("GET /repos/acme/demo/actions/workflows/ios-ci.yml/runs?head_sha="+sha+"&per_page=100", "200",
@@ -151,9 +153,24 @@ func TestReleaseRefusesARedNightlyWithoutDispatching(t *testing.T) {
 	dir, sha, tree := commitRepo(t)
 	f := noIOSRunFixture(t, sha, tree)
 	f.on("GET /repos/acme/demo/actions/workflows/ios-ci.yml/runs?head_sha="+sha+"&per_page=100", "200",
-		map[string]any{"workflow_runs": []any{iosRun(pushRunID, sha, "schedule", "completed", "failure")}})
+		map[string]any{"workflow_runs": []any{iosRun(pushRunID, sha, "workflow_dispatch", "completed", "failure")}})
 	assertBlocked(t, runProvenance(t, f, dir, sha, nil), "its iOS CI runs are not all green")
 	if dispatched(f) {
 		t.Error("the gate dispatched a fresh run over a red nightly")
 	}
+}
+
+// iOS CI has no timer of its own (the nightly workflow dispatches it), so a
+// `schedule` run of it can only come from a copy somebody edited. The gate
+// knows three kinds of run and does not guess at a fourth: it starts its own.
+func TestReleaseDoesNotCountAScheduleRun(t *testing.T) {
+	dir, sha, tree := commitRepo(t)
+	f := noIOSRunFixture(t, sha, tree)
+	withGreenPushRun(t, f, sha, map[string]any{"pr": nil, "head": sha, "tree": tree, "mode": "full"})
+	run := iosRun(pushRunID, sha, "schedule", "completed", "success")
+	f.on("GET /repos/acme/demo/actions/runs?check_suite_id=900", "200", map[string]any{"workflow_runs": []any{run}})
+	greenRun(f, run)
+	f.on("GET /repos/acme/demo/actions/workflows/ios-ci.yml/runs?head_sha="+sha+"&per_page=100", "200",
+		map[string]any{"workflow_runs": []any{run}})
+	assertDispatchedThenReleased(t, f, runProvenance(t, f, dir, sha, nil), "is a schedule run, which cannot prove this release")
 }

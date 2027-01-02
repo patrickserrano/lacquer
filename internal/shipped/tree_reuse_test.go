@@ -592,6 +592,7 @@ func TestRunRecordSaysWhatThisRunTested(t *testing.T) {
 	base := map[string]string{
 		"PR_NUMBER": "7", "HEAD_SHA": prHead, "TREE": "abc", "CODE": "true", "XCODEPROJ": "true",
 		"SAME_REPO": "true", "REUSE": "false", "REUSED_RUN": "", "REUSED_RUN_ID": "",
+		"NEEDS_RESULTS": "success success success success", "BUILD_RESULT": "success",
 	}
 	with := func(kv ...string) map[string]string {
 		m := map[string]string{}

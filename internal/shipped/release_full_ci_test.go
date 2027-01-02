@@ -558,8 +558,11 @@ func TestProvenanceWaitIsBounded(t *testing.T) {
 // waits out its bound and fails.
 func TestDispatchTitleMatchesTheCIRunName(t *testing.T) {
 	ci := renderIOSCI(t, soloConfig())
-	if !strings.Contains(ci, "run-name: ${{ github.event.inputs.dispatch_id && format('iOS CI provenance {0}', github.event.inputs.dispatch_id) || '' }}") {
-		t.Error("ios ci.yml must read github.event.inputs.dispatch_id and retain the dispatch title 'iOS CI provenance <nonce>'")
+	// The dispatch id is tested first, so a run that carries one has this title
+	// whatever else it carries. Only a run without one may be named for the
+	// nightly, and every other run keeps GitHub's own name.
+	if !strings.Contains(ci, "run-name: ${{ github.event.inputs.dispatch_id && format('iOS CI provenance {0}', github.event.inputs.dispatch_id) || (github.event.inputs.nightly == 'true' && 'iOS CI nightly' || '') }}") {
+		t.Error("ios ci.yml must read github.event.inputs.dispatch_id first and retain the dispatch title 'iOS CI provenance <nonce>'")
 	}
 	if !strings.Contains(ci, "dispatch_id:") {
 		t.Error("ios ci.yml's workflow_dispatch declares no dispatch_id input")

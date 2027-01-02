@@ -24,6 +24,13 @@ import "strings"
 //     flock with the process that held it, and no stale lock file can outlive
 //     that, because the file's existence is not the lock.
 //
+// The file is one fixed path, /Users/Shared/ci-heavy-job.lock, and there is
+// no second place to fall back to: two paths are two locks. A host where it
+// cannot be opened runs the job without the slot, with the warning below.
+// Whoever creates the file sets its mode to 0644 whatever their umask, and
+// every later holder sets it again when it can (the owner can, another user
+// cannot and need not), so a runner under another macOS user can open it.
+//
 // A job waits up to HEAVY_SLOT_WAIT_SECONDS (an hour) and then RUNS ANYWAY,
 // with a warning annotation. The slot keeps the machine usable; it does not
 // decide whether code is correct, so a fault in it must never turn every
@@ -48,10 +55,7 @@ const heavySlotShell = `
 # bash -e is GitHub's default; this step must reach its own verdict.
 set +e
 set -uo pipefail
-lock="${HEAVY_SLOT_LOCK:-}"
-if [ -z "$lock" ]; then
-  if [ -d /Users/Shared ]; then lock=/Users/Shared/ci-heavy-job.lock; else lock=/tmp/ci-heavy-job.lock; fi
-fi
+lock="${HEAVY_SLOT_LOCK:-/Users/Shared/ci-heavy-job.lock}"
 wait_max="${HEAVY_SLOT_WAIT_SECONDS:-3600}"
 hold_max="${HEAVY_SLOT_HOLD_SECONDS:-$(( (${SLOT_HOLD_MINUTES:-45} + 5) * 60 ))}"
 poll="${HEAVY_SLOT_POLL_SECONDS:-2}"
@@ -74,6 +78,7 @@ nohup perl -e '
   sub nap { select(undef, undef, undef, $poll) }
   sub fail { open(my $f, ">", "$dir/failed"); print $f "$_[0]\n"; exit 3 }
   sysopen(my $fh, $lock, O_RDONLY | O_CREAT | O_NOFOLLOW, 0644) or fail("cannot open $lock: $!");
+  chmod 0644, $fh;
   my $give_up = time + $wait + 30;
   until (flock($fh, LOCK_EX | LOCK_NB)) {
     exit 0 unless alive() && time < $give_up;

@@ -193,7 +193,7 @@ jobs:
               *) why="run $1 is from $(jq -r '.path // "an unnamed workflow"' <<< "$run"), not the iOS CI workflow"; return 1 ;;
             esac
             case "$2:$(jq -r '.event' <<< "$run")" in
-              pr:pull_request|release:push|release:workflow_dispatch|release:schedule) ;;
+              pr:pull_request|release:push|release:workflow_dispatch) ;;
               *) why="run $1 is a $(jq -r '.event' <<< "$run") run, which cannot prove this release"; return 1 ;;
             esac
             state=$(jq -r '"\(.status)/\(.conclusion)"' <<< "$run")
@@ -204,8 +204,8 @@ jobs:
             [ "$ok" = success ] || { why="run $1's CI OK is $ok, not success"; return 1; }
           }
 
-          # accept_run <run id>: the one rule, for a push run, a dispatched run,
-          # the nightly scheduled run, or a push run that reused a PR run (D4b):
+          # accept_run <run id>: the one rule, for a push run, a dispatched run
+          # (the nightly run is one), or a push run that reused a PR run (D4b):
           #   - iOS CI's own run, on THIS commit, not a pull-request run;
           #   - completed and green, CI OK included;
           #   - its record is for this commit's tree and says mode `full`, or
@@ -221,8 +221,10 @@ jobs:
           #     the FULL check below;
           #   - `deferred`: a merge whose tree differs from the tree its pull
           #     request tested (main moved), left for the nightly run;
-          #   - `proven`: a nightly run that found an earlier full run and ran
-          #     nothing itself. That earlier run is what gets accepted.
+          #   - `proven`: a nightly run that found the commit's tests already
+          #     green and ran nothing itself. A full run of the commit, where
+          #     one exists, is what gets accepted.
+          # A red attempt's record says `failed`, which is refused like the rest.
           accept_run() {
             local mode reused_id
             green_ios_run "$1" release || return 1
@@ -1007,6 +1009,10 @@ jobs:
           rm -rf "{{COMPONENT_PREFIX}}build"
 
       - name: Build and archive
+        # The job's own limit carries an hour for the slot wait, so it no
+        # longer stops an archive that hangs. This does, at the limit the whole
+        # job had before the slot existed.
+        timeout-minutes: 45
         run: |
           set -o pipefail
           EXIT_CODE=0

@@ -375,7 +375,7 @@ shipping everything that costs money or attention **on a schedule**:
 
 | Dropped | Kept |
 |---------|------|
-| Any workflow whose `on:` block has a `schedule:` trigger (`ios-cleanup-ci.yml`, `supabase-health.yml`, and `ios-testflight-feedback.yml` where opted in) | `*-ci.yml`, `web-dependency-review.yml`, `web-env-validation.yml`, `ios-release.yml` |
+| Any workflow whose `on:` block has a `schedule:` trigger (`ios-cleanup-ci.yml`, `ios-nightly.yml`, `supabase-health.yml`, and `ios-testflight-feedback.yml` where opted in) | `*-ci.yml`, `web-dependency-review.yml`, `web-env-validation.yml`, `ios-release.yml` |
 | `.github/dependabot.yml` | every non-workflow asset |
 
 "Is scheduled" is read from each workflow's **content**, not from a list of
